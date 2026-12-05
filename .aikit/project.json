@@ -12,14 +12,15 @@
   "ui_checked_at": "2026-11-15",
   "ui_source": "detected",
   "topics": [
+    "aegean-license",
+    "aegeanworks",
     "aikit",
     "aikit-integrated",
-    "source-available",
-    "aegean-license",
-    "commercial-license",
+    "archived",
     "binaural-beats",
     "brainwave-entrainment",
     "cognitive-enhancement",
+    "commercial-license",
     "desktop-application",
     "focus",
     "isochronic-tones",
@@ -30,8 +31,7 @@
     "python-audio",
     "relaxation",
     "signal-processing",
-    "sleep",
-    "biohacking"
+    "source-available"
   ],
   "topics_source": "ai:kilo:2026-10-27",
   "topics_reviewed_at": "2026-10-28",
