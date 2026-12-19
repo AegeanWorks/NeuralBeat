@@ -11,11 +11,10 @@
   "schema": 1,
   "test_command": "python -m pytest tests",
   "topics": [
+    "aikit",
     "aegean-license",
     "aegeanworks",
-    "aikit",
     "aikit-integrated",
-    "archived",
     "binaural-beats",
     "brainwave-entrainment",
     "cognitive-enhancement",
@@ -38,8 +37,8 @@
   "topics_choice_round3": [
     "signal-processing"
   ],
-  "topics_reviewed_at": "2026-10-28",
-  "topics_source": "ai:kilo:2026-10-27",
+  "topics_reviewed_at": "2026-12-19",
+  "topics_source": "manual",
   "ui_checked_at": "2026-12-19",
   "ui_evidence": [
     "requirements.txt"
