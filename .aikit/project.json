@@ -1,10 +1,4 @@
 {
-  "archive_description": "[ARCHIVED] The Ultimate Neuro-Acoustic Desktop Application.",
-  "archive_origin": "projects/NeuralBeat",
-  "archive_reason": "Feature work completed and delivered: one-click starter, UI overhaul and all Reforge run-8 findings resolved; project retired to the archive",
-  "archive_repo": "AegeanWorks/NeuralBeat",
-  "archived": true,
-  "archived_at": "2026-11-16",
   "created": "2026-10-20",
   "gates": {},
   "has_ui": true,
