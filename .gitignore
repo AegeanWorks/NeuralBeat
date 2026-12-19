@@ -13,3 +13,9 @@ node_modules/
 
 # One-click starter environment
 .venv/
+.aikit/cache/
+.aikit/reforge.json
+.aikit/reforge.testcache.json
+.aikit/reforge/
+!/.aikit/project.json
+!/.aikit/media.json

@@ -1,16 +1,21 @@
 {
-  "schema": 1,
-  "name": "neuralbeat",
-  "test_command": "python -m pytest tests",
-  "gates": {},
+  "archive_description": "[ARCHIVED] The Ultimate Neuro-Acoustic Desktop Application.",
+  "archive_origin": "projects/NeuralBeat",
+  "archive_reason": "Feature work completed and delivered: one-click starter, UI overhaul and all Reforge run-8 findings resolved; project retired to the archive",
+  "archive_repo": "AegeanWorks/NeuralBeat",
+  "archived": true,
+  "archived_at": "2026-11-16",
   "created": "2026-10-20",
+  "gates": {},
   "has_ui": true,
-  "ui_kind": "desktop",
-  "ui_evidence": [
-    "requirements.txt"
+  "license_topics": [
+    "source-available",
+    "aegean-license",
+    "commercial-license"
   ],
-  "ui_checked_at": "2026-11-15",
-  "ui_source": "detected",
+  "name": "neuralbeat",
+  "schema": 1,
+  "test_command": "python -m pytest tests",
   "topics": [
     "aegean-license",
     "aegeanworks",
@@ -33,24 +38,19 @@
     "signal-processing",
     "source-available"
   ],
-  "topics_source": "ai:kilo:2026-10-27",
-  "topics_reviewed_at": "2026-10-28",
   "topics_choice": [
     "aegeanworks"
   ],
   "topics_choice_round3": [
     "signal-processing"
   ],
-  "license_topics": [
-    "source-available",
-    "aegean-license",
-    "commercial-license"
+  "topics_reviewed_at": "2026-10-28",
+  "topics_source": "ai:kilo:2026-10-27",
+  "ui_checked_at": "2026-12-19",
+  "ui_evidence": [
+    "requirements.txt"
   ],
+  "ui_kind": "desktop",
   "ui_required": true,
-  "archived": true,
-  "archived_at": "2026-11-16",
-  "archive_reason": "Feature work completed and delivered: one-click starter, UI overhaul and all Reforge run-8 findings resolved; project retired to the archive",
-  "archive_repo": "AegeanWorks/NeuralBeat",
-  "archive_description": "[ARCHIVED] The Ultimate Neuro-Acoustic Desktop Application.",
-  "archive_origin": "projects/NeuralBeat"
+  "ui_source": "detected"
 }
