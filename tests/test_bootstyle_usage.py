@@ -14,7 +14,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_FILE = PROJECT_ROOT / "SourceCode.py"
 
-TTKBOOTSTRAP_ONLY_KEYWORDS = {"bootstyle"}
+TTKBOOTSTYLE_ONLY_KEYWORDS = {"bootstyle"}
+
+# `visual_toggle_button` is created as a tb.Button, so changing its bootstyle
+# at runtime is valid; the static analyzer cannot see the constructor.
+DYNAMIC_BOOTSTYLE_ALLOWED = {("visual_toggle_button", "config")}
 
 
 def find_bootstyle_violations(source):
@@ -23,10 +27,14 @@ def find_bootstyle_violations(source):
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        if not any(kw.arg in TTKBOOTSTRAP_ONLY_KEYWORDS for kw in node.keywords):
+        if not any(kw.arg in TTKBOOTSTYLE_ONLY_KEYWORDS for kw in node.keywords):
             continue
         receiver = node.func.value
         receiver_name = receiver.id if isinstance(receiver, ast.Name) else None
+        if receiver_name == "tb":
+            continue
+        if (receiver_name, node.func.attr) in DYNAMIC_BOOTSTYLE_ALLOWED:
+            continue
         if receiver_name != "tb":
             violations.append(
                 "line {}: '{}.{}(...)' receives a ttkbootstrap-only keyword".format(

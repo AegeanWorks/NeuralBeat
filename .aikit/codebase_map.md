@@ -1,42 +1,28 @@
 # Codebase Map & Symbol Catalog 🗺️
 
-> **AUTO-GENERATED & VERIFIED BY `scripts/update_knowledge_base.py`**
-> This document catalogues Python modules, classes, and exported functions. See Map Coverage for any stack it does not index.
+> **AUTO-GENERATED & VERIFIED BY `aikit update-kb`**
+> This document catalogues source modules, types, and exported functions. See Map Coverage for any stack it does not index.
+<!-- codebase-map-format: 1 -->
 
 ---
 
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `22`
-- **Total Classes**: `63`
-- **Total Top-Level Functions**: `73`
-- **Total Class Methods**: `264`
-- **Total Source Lines**: `6992`
+- **Total Classes**: `69`
+- **Total Top-Level Functions**: `86`
+- **Total Class Methods**: `278`
+- **Total Source Lines**: `7785`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`22` module(s))
-- **Not indexed by this map**: none (no non-Python source files were found)
+- **Not indexed by this map**: none (all source languages are indexed)
 
 ---
 
 ## 📦 Modules & Exported Symbols
 
-### [`presets.py`](presets.py)
-**Size**: `31` lines (`1438` bytes)
-
----
-
-### [`run_tests.py`](run_tests.py)
-> *NeuralBeat Test Runner*
-
-**Size**: `46` lines (`886` bytes)
-
-**Functions:**
-- `def main()`
-
----
-
 ### [`SourceCode.py`](SourceCode.py)
-**Size**: `2657` lines (`107562` bytes)
+**Size**: `3202` lines
 
 **Classes:**
 - `class NoiseGenerator` - *Generates blocks of colored noise with state preservation using digital filters.*
@@ -67,8 +53,9 @@
 - `def is_combined_beat_label(category)` - *True when the label carries both beat words (combined UI label).*
 - `def _quarantine_corrupt_config()` - *Moves an unparsable config file aside so a later save can recreate it.*
 - `def load_config()` - *Loads configuration from the JSON file.*
-- `def save_config(cfg)` - *Saves the configuration dictionary to the JSON file.*
+- `def save_config(cfg)` - *Saves the configuration dictionary to the JSON file atomically.*
 - `def _normalize_category(category)`
+- `def _clean_preset(category, p)` - *Return a normalized preset for `category`, or None when it is invalid.*
 - `def get_user_presets()`
 - `def add_user_preset(category, label, left_hz, right_hz)`
 - `def remove_user_preset(category, label)`
@@ -77,6 +64,8 @@
 - `def validate_audio_params(freq_l, freq_r, vol_l, vol_r, duration)` - *Validates audio parameters (frequencies, volumes, duration).*
 - `def _compute_ramped_beat_hz(elapsed_s, start_beat_hz, end_beat_hz, ramp_s)` - *Calculates the current beat frequency based on ramp progress.*
 - `def get_audio_config_from_ui()` - *Reads values from UI entries and returns an AudioConfig object.*
+- `def _set_transport_state(playing)` - *Disable Generate while playing; Stop stays readable and harmless idle.*
+- `def _clear_oscilloscope()` - *Zero and redraw the oscilloscope when playback ends.*
 - `def stop_audio()`
 - `def get_visual_settings()` - *The visual section of config merged with defaults (backwards compatible).*
 - `def save_visual_setting(key, value)` - *Persist one key of the visual section in ~/.neuralbeat/config.json.*
@@ -107,7 +96,15 @@
 - `def export_config_json()` - *Export the current in-memory config dict to a JSON file the user selects.*
 - `def import_config_json()` - *Import config from a JSON file, persist it, and refresh UI (theme + presets).*
 - `def apply_preset(left_hz, right_hz, category, carrier_hz, pulse_hz)`
-- `def build_preset_buttons()`
+- `def _preset_filter_category()`
+- `def _selected_preset()`
+- `def _brainwave_state(hz)`
+- `def _refresh_preset_actions()`
+- `def update_preset_info(*args)`
+- `def refresh_preset_selector(*args)`
+- `def load_selected_preset()`
+- `def delete_selected_preset()`
+- `def build_preset_buttons()` - *Compatibility alias: the preset library now refreshes a selector.*
 - `def save_current_as_preset()`
 - `def delete_preset()`
 - `def update_live_status()` - *Updates the status bar with current frequencies and remaining time.*
@@ -117,22 +114,37 @@
 
 ---
 
+### [`presets.py`](presets.py)
+**Size**: `35` lines
+
+---
+
+### [`run_tests.py`](run_tests.py)
+> *NeuralBeat Test Runner*
+
+**Size**: `58` lines
+
+**Functions:**
+- `def main()`
+
+---
+
 ### [`tests/__init__.py`](tests/__init__.py)
-**Size**: `0` lines (`0` bytes)
+**Size**: `0` lines
 
 ---
 
 ### [`tests/conftest.py`](tests/conftest.py)
 > *Conftest: deterministic import environment for the whole test suite.*
 
-**Size**: `42` lines (`1728` bytes)
+**Size**: `42` lines
 
 ---
 
 ### [`tests/test_audio_config.py`](tests/test_audio_config.py)
 > *Test AudioConfig dataclass and utility functions.*
 
-**Size**: `216` lines (`6612` bytes)
+**Size**: `216` lines
 
 **Classes:**
 - `class TestAudioConfig` - *Test AudioConfig dataclass.*
@@ -164,7 +176,7 @@
 ### [`tests/test_audio_engine.py`](tests/test_audio_engine.py)
 > *Test the AudioEngine class from SourceCode.py.*
 
-**Size**: `128` lines (`4112` bytes)
+**Size**: `198` lines
 
 **Classes:**
 - `class TestAudioEngine` - *Test the AudioEngine class.*
@@ -173,6 +185,9 @@
   - Method `.test_stop(mock_binaural_gen, mock_sd)` - *Test stopping the audio engine.*
   - Method `.test_stop_when_not_playing(mock_sd)` - *Test that stop() does nothing if not playing.*
   - Method `.test_start_exception(mock_logger, mock_sd)` - *Test exception handling during start.*
+  - Method `.test_callback_stop_propagates(mock_binaural_gen, mock_sd)` - *A finished generator must raise CallbackStop out of the callback.*
+  - Method `.test_callback_writes_block_and_last_block(mock_binaural_gen, mock_sd)` - *The callback must copy the generated block to outdata and the scope.*
+  - Method `.test_callback_error_fills_silence(mock_binaural_gen, mock_sd)` - *An unexpected generator error must not leak a partial buffer.*
   - Method `.test_get_elapsed_time()` - *Test elapsed time calculation.*
 
 ---
@@ -180,7 +195,7 @@
 ### [`tests/test_bootstyle_usage.py`](tests/test_bootstyle_usage.py)
 > *Regression shield: ttkbootstrap-only keyword arguments must stay on ttkbootstrap widgets.*
 
-**Size**: `51` lines (`1835` bytes)
+**Size**: `59` lines
 
 **Classes:**
 - `class TestBootstyleUsage`
@@ -194,7 +209,7 @@
 ### [`tests/test_config.py`](tests/test_config.py)
 > *Test configuration management functions.*
 
-**Size**: `191` lines (`7142` bytes)
+**Size**: `190` lines
 
 **Classes:**
 - `class TestConfig` - *Test configuration management functions.*
@@ -208,7 +223,7 @@
   - Method `.test_add_user_preset_empty_label()` - *Test adding a preset with an empty label.*
   - Method `.test_remove_user_preset()` - *Test removing an existing user preset.*
   - Method `.test_remove_user_preset_not_found()` - *Test removing a preset that does not exist.*
-  - Method `.test_save_config(mock_path)` - *Test the actual save_config function.*
+  - Method `.test_save_config()` - *Test the actual save_config function writes atomically.*
   - Method `.test_load_config_exists(mock_path)` - *Test loading an existing config file.*
   - Method `.test_load_config_not_exists(mock_path)` - *Test loading when config file does not exist.*
   - Method `.test_load_config_error(mock_logger, mock_path)` - *Test loading a corrupt config file.*
@@ -218,7 +233,7 @@
 ### [`tests/test_config_presets.py`](tests/test_config_presets.py)
 > *Test config and preset management functions.*
 
-**Size**: `351` lines (`12306` bytes)
+**Size**: `351` lines
 
 **Classes:**
 - `class TestNormalizeCategory` - *Test _normalize_category function.*
@@ -261,12 +276,14 @@
 ### [`tests/test_dsp_generators.py`](tests/test_dsp_generators.py)
 > *Test the DSP generator classes (BinauralGenerator, IsochronicGenerator).*
 
-**Size**: `191` lines (`7241` bytes)
+**Size**: `228` lines
 
 **Classes:**
 - `class TestBinauralGenerator` - *Tests for the BinauralGenerator class.*
   - Method `.setUp()` - *Set up a default AudioConfig for tests.*
   - Method `.test_block_generation()` - *Test that a block of audio is generated with the correct shape and type.*
+  - Method `.test_monaural_mixes_both_tones_into_both_channels()` - *Monaural mode sends the same two-tone mix to both channels.*
+  - Method `.test_soft_limiter_does_not_hard_clip()` - *A hot mix is scaled before tanh, so the clip is only a safety net.*
   - Method `.test_fade_in()` - *Test that the signal fades in at the beginning.*
   - Method `.test_fade_out()` - *Test that the signal fades out and finishes when stop is requested.*
   - Method `.test_noise_mixing()` - *Test that noise is correctly added to the signal.*
@@ -280,7 +297,7 @@
 ### [`tests/test_generators.py`](tests/test_generators.py)
 > *Test generator classes.*
 
-**Size**: `271` lines (`8062` bytes)
+**Size**: `271` lines
 
 **Classes:**
 - `class TestBinauralGenerator` - *Test BinauralGenerator class.*
@@ -312,11 +329,12 @@
 ### [`tests/test_presets.py`](tests/test_presets.py)
 > *Test presets module.*
 
-**Size**: `69` lines (`2733` bytes)
+**Size**: `74` lines
 
 **Classes:**
 - `class TestPresets` - *Test preset data structures.*
   - Method `.test_monaural_presets_structure()` - *Test monaural presets have required fields.*
+  - Method `.test_monaural_presets_carry_a_real_beat()` - *Monaural presets must mix two different tones, not one tone.*
   - Method `.test_binaural_presets_structure()` - *Test binaural presets have required fields.*
   - Method `.test_isochronic_presets_structure()` - *Test isochronic presets have required fields.*
   - Method `.test_brainwave_ranges()` - *Test brainwave ranges are defined.*
@@ -328,7 +346,7 @@
 ### [`tests/test_ui_layout.py`](tests/test_ui_layout.py)
 > *Comportamiento de configuracion de la UI en SourceCode.*
 
-**Size**: `97` lines (`3868` bytes)
+**Size**: `97` lines
 
 **Classes:**
 - `class TestSetThemeMenuVar` - *set_theme guarda el tema y refleja la eleccion en el menu Theme.*
@@ -344,23 +362,25 @@
 ### [`tests/test_ui_logic.py`](tests/test_ui_logic.py)
 > *Test UI logic functions from SourceCode.py that don't require a live UI.*
 
-**Size**: `350` lines (`15525` bytes)
+**Size**: `360` lines
 
 **Classes:**
 - `class TestUiLogic` - *Test UI-related logic functions.*
   - Method `.test_get_audio_config_manual_mode(*mocks)` - *Test get_audio_config_from_ui in manual mode.*
   - Method `.test_get_audio_config_ramp_mode(*mocks)` - *Test get_audio_config_from_ui in ramp mode.*
+  - Method `.test_apply_preset_disables_ramp(*mocks)`
   - Method `.test_get_audio_config_invalid_input(*mocks)` - *Test get_audio_config_from_ui with invalid text input.*
   - Method `.test_get_audio_config_out_of_range(*mocks)` - *Test get_audio_config_from_ui with out-of-range frequency.*
-  - Method `.test_build_preset_buttons(mock_apply_preset)` - *Test that preset buttons are created with the correct commands.*
+  - Method `.test_refresh_preset_selector_populates_the_combobox()` - *The preset library now refreshes a selector, not a button wall.*
   - Method `.test_apply_preset()` - *Test that apply_preset correctly updates the UI entries.*
 - `class TestRampAndNoiseBoundaries` - *Boundary coverage for the ramp and noise validation rules.*
-  - Method `._assert_ramp_error(*mocks, ramp_minutes, carrier, start, end, beat_type, noise, pattern)`
+  - Method `._assert_ramp_error(*mocks, ramp_minutes, carrier, start, end, beat_type, noise, left_volume, right_volume, pattern)`
   - Method `.test_ramp_duration_below_minimum_rejected(*mocks)`
   - Method `.test_ramp_duration_above_maximum_rejected(*mocks)`
   - Method `.test_ramp_carrier_audibility_below_bound_rejected(*mocks)`
   - Method `.test_ramp_carrier_audibility_at_bound_accepted(*mocks)`
   - Method `.test_noise_volume_out_of_range_rejected(*mocks)`
+  - Method `.test_ramp_volume_out_of_range_rejected(*mocks)`
 - `class TestPresetAutoSplit`
   - Method `._patch_preset_entries(stack, label, category)`
   - Method `.test_save_preset_auto_splits_combo_label(mock_add, *_)`
@@ -374,7 +394,7 @@
 ### [`tests/test_utils.py`](tests/test_utils.py)
 > *Test utility functions from SourceCode.py.*
 
-**Size**: `103` lines (`4070` bytes)
+**Size**: `103` lines
 
 **Classes:**
 - `class TestUtils` - *Test utility functions.*
@@ -387,10 +407,33 @@
 
 ---
 
+### [`tests/test_verification.py`](tests/test_verification.py)
+> *Tests for the scientific verification module.*
+
+**Size**: `90` lines
+
+**Classes:**
+- `class TestValidateSignal`
+  - Method `.test_accepts_exact_tone()`
+  - Method `.test_detects_detuned_tone()`
+  - Method `.test_detects_dc_offset()`
+  - Method `.test_detects_clipping()`
+  - Method `.test_silence_is_an_error()`
+- `class TestValidateExport`
+  - Method `._drain_export_events()`
+  - Method `.test_validate_export_uses_real_streaming_path()`
+  - Method `.test_writer_regression_is_caught()`
+
+**Functions:**
+- `def _cfg(left, right, beat_type)`
+- `def _render(seconds, **kwargs)`
+
+---
+
 ### [`tests/test_verify_fixes.py`](tests/test_verify_fixes.py)
 > *Regression tests for verify/analyze fixes (export routing, pulse continuity, config).*
 
-**Size**: `303` lines (`13862` bytes)
+**Size**: `408` lines
 
 **Classes:**
 - `class TestExportRouting`
@@ -408,6 +451,17 @@
 - `class TestExportCancellation`
   - Method `.test_cancelled_export_writes_nothing()`
   - Method `.test_uncancelled_export_writes_file()`
+- `class TestExportThreadIsolation`
+  - Method `.test_worker_does_not_touch_tk()`
+- `class TestConfigShapeRobustness`
+  - Method `.test_malformed_user_presets_do_not_crash()`
+  - Method `.test_clean_preset_rejects_category_mismatch_and_nan()`
+  - Method `.test_import_drops_presets_in_the_wrong_category()`
+  - Method `.test_add_user_preset_replaces_duplicate_label()`
+- `class TestInvalidUtf8Quarantine`
+  - Method `.test_invalid_utf8_config_is_quarantined()`
+- `class TestImportPreservesVisual`
+  - Method `.test_import_keeps_visual_section()`
 - `class TestConfigQuarantine`
   - Method `.test_corrupt_config_is_quarantined()`
   - Method `.test_valid_config_is_not_quarantined()`
@@ -425,7 +479,7 @@
 ### [`tests/test_visual_capability.py`](tests/test_visual_capability.py)
 > *Tests del modo visual estroboscópico (change: modo-visual-estroboscopico).*
 
-**Size**: `583` lines (`24267` bytes)
+**Size**: `597` lines
 
 **Classes:**
 - `class TestVisualCapabilityTable` - *Tabla de capacidad por refresco (tasks.md 1.1).*
@@ -441,6 +495,7 @@
   - Method `.test_entradas_invalidas()`
 - `class TestPatterns`
   - Method `.test_exacto_duty_50_pares()`
+  - Method `.test_exacto_duty_no_excede_50_impares()`
   - Method `.test_aproximado_duty_y_ventana()`
   - Method `.test_armonico_patron_3_fotogramas_duty_1_3()`
   - Method `.test_relacion_coeficientes_armonico()` - *|c2|/|c1| del tren de pulsos con duty 1/3 es ~0.5 (design.md).*
@@ -466,6 +521,7 @@
   - Method `.test_marcas_insuficientes()`
   - Method `.test_validacion_plausibilidad()`
 - `class TestVisualConfig`
+  - Method `.test_string_flags_do_not_grant_consent_or_harmonics()`
   - Method `.test_config_sin_claves_no_rompe()`
   - Method `.test_config_parcial()`
   - Method `.test_valores_invalidos_a_defaults()`
@@ -503,7 +559,7 @@
 ### [`tests/test_visual_mode.py`](tests/test_visual_mode.py)
 > *SourceCode-dependent tests for the visual strobe module.*
 
-**Size**: `329` lines (`14053` bytes)
+**Size**: `344` lines
 
 **Classes:**
 - `class TestRateRequest`
@@ -521,6 +577,8 @@
   - Method `.tearDown()`
   - Method `.test_scheduler_arrancado_y_modo_activo()`
   - Method `.test_modo_sigue_activo_tras_el_segundo_poll()`
+- `class TestVisualModeNeedsCalibration`
+  - Method `.test_declining_calibration_does_not_start_the_strobe()`
 - `class TestWindowsProbeDispatch` - *El sondeo nominal del sistema despacha por plataforma (PRINCIPLE-003).*
   - Method `.test_en_windows_usa_el_helper_y_no_lanza_xrandr()`
   - Method `.test_en_no_windows_sigue_usando_xrandr()`
@@ -537,37 +595,17 @@
 
 ---
 
-### [`tests/verify_dsp_ramp.py`](tests/verify_dsp_ramp.py)
-**Size**: `122` lines (`4030` bytes)
-
-**Classes:**
-- `class FakeNumpy`
-  - Method `.arange(*args, **kwargs)`
-  - Method `.sin(x)`
-  - Method `.tanh(x)`
-  - Method `.clip(a, a_min, a_max)`
-  - Method `.column_stack(tup)`
-  - Method `.full(shape, fill_value, **kwargs)`
-  - Method `.maximum(x1, x2)`
-  - Method `.cumsum(a)`
-  - Method `.concatenate(tup)`
-  - Method `.sum(a)`
-  - Method `.abs(a)`
-  - Method `.max(a)`
-
----
-
 ### [`verification.py`](verification.py)
-**Size**: `173` lines (`6480` bytes)
+**Size**: `171` lines
 
 **Functions:**
-- `def validate_signal(audio_data, sample_rate, expected_left_hz, expected_right_hz, duration_s, tolerance_hz)` - *Validates the generated audio signal for scientific accuracy.*
-- `def validate_export(generator_class, config, duration_s)` - *Validates that the exported WAV file matches the in-memory generation.*
+- `def validate_signal(audio_data, sample_rate, expected_left_hz, expected_right_hz, duration_s, tolerance_hz)` - *Validates a steady stereo tone for scientific accuracy.*
+- `def validate_export(generator_class, config, duration_s)` - *Validates the REAL streaming WAV export against an in-memory reference.*
 
 ---
 
 ### [`visual.py`](visual.py)
-**Size**: `688` lines (`27022` bytes)
+**Size**: `691` lines
 
 **Classes:**
 - `class VisualCapability` - *Gate result for a requested rate against a measured refresh.*
@@ -595,7 +633,7 @@
 **Functions:**
 - `def pulse_train_coefficient(k, duty)` - *Magnitude of the k-th coefficient of a rectangular pulse train of duty d.*
 - `def harmonic_amplitude_ratio(duty, k)` - *|c_k| / |c_1| for a pulse train of the given duty (duty 1/3, k=2 -> 0.5).*
-- `def _exact_pattern(n)` - *Pattern of n frames, ~50% duty, starting at the pulse onset.*
+- `def _exact_pattern(n)` - *Pattern of n frames, closest to 50% duty without exceeding it.*
 - `def _window_pattern(w_frames, cycles)` - *Periodic pattern of w_frames with `cycles` pulses (~50% duty).*
 - `def _harmonic_pattern(n)` - *Pattern of n frames, ~1/3 duty (n=3 -> 1 on, 2 off).*
 - `def harmonic_candidate(rate_hz, refresh_hz, tolerance_pct)` - *Finds n such that the 2nd harmonic of pulses at R/n (duty 1/3) approximates rate.*

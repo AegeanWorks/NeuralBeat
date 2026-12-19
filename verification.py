@@ -8,7 +8,12 @@ logger = logging.getLogger(__name__)
 
 def validate_signal(audio_data, sample_rate, expected_left_hz, expected_right_hz, duration_s, tolerance_hz=0.1):
     """
-    Validates the generated audio signal for scientific accuracy.
+    Validates a steady stereo tone for scientific accuracy.
+
+    This validator targets the binaural/monaural manual case (two steady tones).
+    Isochronic pulses and ramps have their own time-varying shape and are not
+    classified correctly by a single dominant FFT peak; validate them with a
+    dedicated envelope/rate check instead of this function.
 
     Args:
         audio_data: Numpy array of shape (samples, 2)
@@ -41,7 +46,7 @@ def validate_signal(audio_data, sample_rate, expected_left_hz, expected_right_hz
     rms_right = np.sqrt(np.mean(audio_data[:, 1]**2))
 
     if rms_left < 1e-9 or rms_right < 1e-9:
-        # Warning only, as silence might be intended? But usually not for a generator.
+        # A generator that emits silence is a hard failure for this contract.
         errors.append(f"Signal is silent or near silent (RMS L={rms_left}, R={rms_right})")
 
     # 3. DC Offset Check
@@ -101,68 +106,61 @@ def validate_signal(audio_data, sample_rate, expected_left_hz, expected_right_hz
 
 def validate_export(generator_class, config, duration_s):
     """
-    Validates that the exported WAV file matches the in-memory generation.
+    Validates the REAL streaming WAV export against an in-memory reference.
+
+    The app export path is `SourceCode._run_export_thread` + `_StreamingWavWriter`
+    (manual RIFF header, streamed float32 blocks, tail fade). This validator
+    exercises that path instead of writing its own WAV with scipy, so a header,
+    block-boundary or fade regression is actually caught.
     """
     errors = []
     tmp_path = None
 
     try:
-        # 1. Generate in memory
-        sample_rate = config.sample_rate
-        total_samples = int(duration_s * sample_rate)
+        import threading
+        import SourceCode as app
 
-        generator = generator_class(config)
+        sample_rate = config.sample_rate
+        duration_s = max(app.EXPORT_MIN_DURATION_S,
+                         min(float(duration_s), app.EXPORT_MAX_DURATION_S))
+        total_samples = int(duration_s * sample_rate)
         block_size = 4096
+
+        # Reference render: the same generator and the same tail-fade formula
+        # the streaming exporter applies.
+        generator = generator_class(config)
         frames_generated = 0
         audio_blocks = []
-
         while frames_generated < total_samples:
             chunk = min(block_size, total_samples - frames_generated)
-            block = generator.generate_block(chunk)
-            audio_blocks.append(block)
+            audio_blocks.append(generator.generate_block(chunk))
             frames_generated += chunk
-
         memory_audio = np.concatenate(audio_blocks)
 
-        # Apply fade out if the generator does it?
-        # The app applies fade out manually in export_audio_file BEFORE writing.
-        # But wait, export_audio_file logic:
-        #   full_audio[-fade_len:] *= ramp
-        #   wavfile.write(...)
-        # The generator itself has internal fade in/out logic but 'request_stop' triggers fade out.
-        # In export_audio_file, it uses generate_block loop until done, then applies manual fade out.
-        # We must replicate exactly what export_audio_file does to match.
-
         fade_len = int(0.02 * sample_rate)
+        fade_start = max(0, total_samples - fade_len)
         if len(memory_audio) > fade_len:
-            ramp = np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+            pos = np.arange(fade_start, total_samples, dtype=np.float64)
+            ramp = ((total_samples - 1.0 - pos) / max(1, fade_len - 1)).astype(np.float32)
             memory_audio[-fade_len:] *= ramp[:, np.newaxis]
 
-        # 2. Export to WAV
+        # Real export path.
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp_path = tmp.name
+        app._run_export_thread(config, tmp_path, duration_s,
+                               None, None, None, None, None,
+                               threading.Event())
 
-        wavfile.write(tmp_path, sample_rate, memory_audio)
-
-        # 3. Read back
         read_rate, read_audio = wavfile.read(tmp_path)
 
-        # 4. Compare
         if read_rate != sample_rate:
             errors.append(f"Export Sample Rate Mismatch: Expected {sample_rate}, Got {read_rate}")
 
         if read_audio.shape != memory_audio.shape:
-             errors.append(f"Export Shape Mismatch: Expected {memory_audio.shape}, Got {read_audio.shape}")
-
-        # Normalize read audio to -1.0 to 1.0 if it's int
-        # wavfile.read returns float32 if written as float32.
-        # But let's check dtype.
-
-        if np.allclose(memory_audio, read_audio, atol=1e-4):
-             pass
-        else:
-             max_diff = np.max(np.abs(memory_audio - read_audio))
-             errors.append(f"Export Content Mismatch: Max diff {max_diff}")
+            errors.append(f"Export Shape Mismatch: Expected {memory_audio.shape}, Got {read_audio.shape}")
+        elif not np.allclose(memory_audio, read_audio, atol=1e-4):
+            max_diff = np.max(np.abs(memory_audio - read_audio))
+            errors.append(f"Export Content Mismatch: Max diff {max_diff}")
 
     except Exception as e:
         errors.append(f"Export Exception: {e}")

@@ -6,6 +6,8 @@ import os
 import sys
 import time
 
+import numpy as np
+
 # Add project root to path
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
@@ -113,6 +115,69 @@ class TestAudioEngine(unittest.TestCase):
         self.assertFalse(engine.is_playing)
         mock_logger.error.assert_called_with("Failed to start audio", exc_info=True)
 
+    @patch('SourceCode.sd')
+    @patch('SourceCode.BinauralGenerator')
+    def test_callback_stop_propagates(self, mock_binaural_gen, mock_sd):
+        """A finished generator must raise CallbackStop out of the callback."""
+        class CallbackStop(Exception):
+            pass
+
+        mock_sd.CallbackStop = CallbackStop
+        gen = mock_binaural_gen.return_value
+        gen.is_finished = True
+        gen.generate_block.return_value = np.zeros((256, 2), dtype=np.float32)
+
+        engine = SourceCode.AudioEngine()
+        self.addCleanup(engine.stop)
+        cfg = MagicMock(beat_type='binaural', sample_rate=44100)
+        engine.start(cfg)
+
+        callback = mock_sd.OutputStream.call_args.kwargs['callback']
+        outdata = np.zeros((256, 2), dtype=np.float32)
+        with self.assertRaises(CallbackStop):
+            callback(outdata, 256, None, None)
+
+    @patch('SourceCode.sd')
+    @patch('SourceCode.BinauralGenerator')
+    def test_callback_writes_block_and_last_block(self, mock_binaural_gen, mock_sd):
+        """The callback must copy the generated block to outdata and the scope."""
+        gen = mock_binaural_gen.return_value
+        gen.is_finished = False
+        gen.generate_block.return_value = np.ones((256, 2), dtype=np.float32)
+
+        engine = SourceCode.AudioEngine()
+        self.addCleanup(engine.stop)
+        engine.start(MagicMock(beat_type='binaural', sample_rate=44100))
+
+        callback = mock_sd.OutputStream.call_args.kwargs['callback']
+        outdata = np.zeros((256, 2), dtype=np.float32)
+        callback(outdata, 256, None, None)
+
+        self.assertTrue(np.allclose(outdata, 1.0))
+        self.assertTrue(np.allclose(engine.get_last_block(), 1.0))
+
+    @patch('SourceCode.sd')
+    @patch('SourceCode.BinauralGenerator')
+    def test_callback_error_fills_silence(self, mock_binaural_gen, mock_sd):
+        """An unexpected generator error must not leak a partial buffer."""
+        class CallbackStop(Exception):
+            pass
+
+        mock_sd.CallbackStop = CallbackStop
+        gen = mock_binaural_gen.return_value
+        gen.is_finished = False
+        gen.generate_block.side_effect = RuntimeError("boom")
+
+        engine = SourceCode.AudioEngine()
+        self.addCleanup(engine.stop)
+        engine.start(MagicMock(beat_type='binaural', sample_rate=44100))
+
+        callback = mock_sd.OutputStream.call_args.kwargs['callback']
+        outdata = np.ones((256, 2), dtype=np.float32)
+        callback(outdata, 256, None, None)
+
+        self.assertFalse(np.any(outdata))
+
     def test_get_elapsed_time(self):
         """Test elapsed time calculation."""
         engine = SourceCode.AudioEngine()
@@ -122,6 +187,11 @@ class TestAudioEngine(unittest.TestCase):
         engine.start_time = time.time() - 5.0
 
         self.assertAlmostEqual(engine.get_elapsed_time(), 5.0, delta=0.1)
+
+        # With an active generator, elapsed time follows the audio clock.
+        engine.current_config = MagicMock(sample_rate=44100)
+        engine.generator = MagicMock(samples_generated=22050)
+        self.assertAlmostEqual(engine.get_elapsed_time(), 0.5)
 
 
 if __name__ == '__main__':

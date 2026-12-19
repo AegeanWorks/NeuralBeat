@@ -133,6 +133,19 @@ class TestUiLogic(unittest.TestCase):
         self.assertAlmostEqual(cfg.left_volume, 0.6)
 
     @patch_ui_globals
+    def test_apply_preset_disables_ramp(self, *mocks):
+        (
+            ramp_minutes_entry, end_beat_entry, start_beat_entry, carrier_entry,
+            beat_type_var, ramp_enabled_var, noise_type_var, right_waveform_var,
+            left_waveform_var, noise_volume_entry, right_volume_entry, left_volume_entry,
+            right_frequency_entry, left_frequency_entry
+        ) = mocks
+
+        SourceCode.apply_preset(429.0, 435.0, "Binaural")
+
+        ramp_enabled_var.set.assert_called_once_with(False)
+
+    @patch_ui_globals
     def test_get_audio_config_invalid_input(self, *mocks):
         """Test get_audio_config_from_ui with invalid text input."""
         (
@@ -173,35 +186,26 @@ class TestUiLogic(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Frequency must be between 20 Hz and 20000 Hz."):
             SourceCode.get_audio_config_from_ui()
 
-    @patch('SourceCode.apply_preset')
-    def test_build_preset_buttons(self, mock_apply_preset):
-        """Test that preset buttons are created with the correct commands."""
-        mock_binaural_frame = MagicMock()
-        mock_isochronic_frame = MagicMock()
-
-        with patch('SourceCode.binaural_monaural_frame', mock_binaural_frame), \
-                patch('SourceCode.isochronic_beats_frame', mock_isochronic_frame), \
-                patch('SourceCode.get_all_presets') as mock_get_presets:
+    def test_refresh_preset_selector_populates_the_combobox(self):
+        """The preset library now refreshes a selector, not a button wall."""
+        with patch('SourceCode.get_all_presets') as mock_get_presets, \
+                patch('SourceCode.preset_filter_var') as filter_var, \
+                patch('SourceCode.preset_select_var') as select_var, \
+                patch('SourceCode.preset_select_combo') as select_combo, \
+                patch('SourceCode.preset_info_var') as info_var:
             mock_get_presets.return_value = {
                 "Monaural": [],
                 "Binaural": [{"label": "Test Binaural", "left_hz": 400, "right_hz": 410}],
                 "Isochronic": [{"label": "Test Iso", "carrier_hz": 200, "pulse_hz": 10}],
             }
+            filter_var.get.return_value = "Binaural"
+            select_var.get.return_value = ""
 
-            with patch('SourceCode.ttk.Button') as mock_button:
-                SourceCode.build_preset_buttons()
+            SourceCode.refresh_preset_selector()
 
-                self.assertGreaterEqual(len(mock_button.call_args_list), 2)
-
-                binaural_call_args = mock_button.call_args_list[0]
-                binaural_command = binaural_call_args[1]['command']
-                binaural_command()
-                mock_apply_preset.assert_called_with(400, 410, "Binaural")
-
-                isochronic_call_args = mock_button.call_args_list[1]
-                isochronic_command = isochronic_call_args[1]['command']
-                isochronic_command()
-                mock_apply_preset.assert_called_with(0, 0, "Isochronic", carrier_hz=200, pulse_hz=10)
+            values = select_combo.config.call_args.kwargs["values"]
+            self.assertIn("Test Binaural", values)
+            info_var.set.assert_called()
 
     def test_apply_preset(self):
         """Test that apply_preset correctly updates the UI entries."""
@@ -233,7 +237,8 @@ class TestRampAndNoiseBoundaries(unittest.TestCase):
 
     def _assert_ramp_error(self, *mocks, ramp_minutes, carrier="528",
                            start="20", end="8", beat_type="binaural",
-                           noise="0", pattern):
+                           noise="0", left_volume="50", right_volume="50",
+                           pattern):
         (
             ramp_minutes_entry, end_beat_entry, start_beat_entry, carrier_entry,
             beat_type_var, ramp_enabled_var, noise_type_var, right_waveform_var,
@@ -246,8 +251,8 @@ class TestRampAndNoiseBoundaries(unittest.TestCase):
         start_beat_entry.get.return_value = start
         end_beat_entry.get.return_value = end
         ramp_minutes_entry.get.return_value = ramp_minutes
-        left_volume_entry.get.return_value = "50"
-        right_volume_entry.get.return_value = "50"
+        left_volume_entry.get.return_value = left_volume
+        right_volume_entry.get.return_value = right_volume
         noise_volume_entry.get.return_value = noise
         left_waveform_var.get.return_value = "Sine"
         right_waveform_var.get.return_value = "Sine"
@@ -303,6 +308,11 @@ class TestRampAndNoiseBoundaries(unittest.TestCase):
     def test_noise_volume_out_of_range_rejected(self, *mocks):
         self._assert_ramp_error(*mocks, ramp_minutes="10", noise="100.5",
                                 pattern="Noise volume must be between 0% and 100%.")
+
+    @patch_ui_globals
+    def test_ramp_volume_out_of_range_rejected(self, *mocks):
+        self._assert_ramp_error(*mocks, ramp_minutes="10", left_volume="150",
+                                pattern="Volume must be between 0% and 100%.")
 
 
 class TestPresetAutoSplit(unittest.TestCase):

@@ -9,7 +9,9 @@ from tkinter import filedialog
 import logging
 import struct
 import threading
+import queue
 import os
+import math
 import subprocess
 from dataclasses import dataclass
 
@@ -55,6 +57,13 @@ isochronic_beats_frame = None
 binaural_monaural_frame = None
 preset_name_entry = None
 preset_category_var = None
+preset_filter_var = None
+preset_select_var = None
+preset_select_combo = None
+preset_info_var = None
+load_preset_button = None
+delete_selected_button = None
+save_preset_button = None
 carrier_entry = None
 start_beat_entry = None
 end_beat_entry = None
@@ -62,6 +71,8 @@ ramp_minutes_entry = None
 noise_type_var = None
 noise_volume_entry = None
 status_var = None
+generate_button = None
+stop_button = None
 ramp_enabled_var = None
 
 # Visual strobe mode state (the window and scheduler live on the Tk thread).
@@ -203,8 +214,10 @@ def _quarantine_corrupt_config() -> None:
     """Moves an unparsable config file aside so a later save can recreate it."""
     target = CONFIG_PATH.with_name(CONFIG_PATH.name + ".corrupt")
     if target.exists():
+        # time_ns plus the pid is unique enough that a collision loop cannot
+        # spin forever on a broken filesystem or a mocked Path.
         target = CONFIG_PATH.with_name(
-            f"{CONFIG_PATH.name}.{time.strftime('%Y%m%d-%H%M%S')}.corrupt")
+            f"{CONFIG_PATH.name}.{os.getpid()}-{time.time_ns()}.corrupt")
     CONFIG_PATH.replace(target)
     logger.error(f"Corrupt config {CONFIG_PATH} quarantined to {target}.")
 
@@ -215,8 +228,14 @@ def load_config() -> dict:
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return data
-            logger.error(f"Config {CONFIG_PATH} root must be an object, ignoring.")
-    except json.JSONDecodeError:
+            logger.error(f"Config {CONFIG_PATH} root must be an object; quarantining.")
+            try:
+                _quarantine_corrupt_config()
+            except Exception:
+                logger.error(f"Could not quarantine invalid config {CONFIG_PATH}",
+                             exc_info=True)
+            return {}
+    except (json.JSONDecodeError, UnicodeDecodeError):
         # Preserve the unreadable file for recovery instead of letting the
         # next save_config silently overwrite it.
         try:
@@ -229,12 +248,21 @@ def load_config() -> dict:
     return {}
 
 def save_config(cfg: dict) -> None:
-    """Saves the configuration dictionary to the JSON file."""
+    """Saves the configuration dictionary to the JSON file atomically."""
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
     try:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(cfg, indent=2, allow_nan=False))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, CONFIG_PATH)
     except Exception:
         logger.error(f"Error saving config to {CONFIG_PATH}", exc_info=True)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 config = load_config()
 if config.get("theme") not in VALID_THEMES:
@@ -258,36 +286,77 @@ def _normalize_category(category: str) -> str:
         return "Binaural"
     raise ValueError("Category must be 'Binaural Beat / Monaural Beat' or 'Isochronic Tone'")
 
+def _clean_preset(category: str, p) -> dict:
+    """Return a normalized preset for `category`, or None when it is invalid."""
+    if not isinstance(p, dict):
+        return None
+    label = p.get("label")
+    if not isinstance(label, str) or not label.strip():
+        return None
+    label = label.strip()
+
+    if category == "Isochronic":
+        try:
+            carrier = float(p["carrier_hz"])
+            pulse = float(p["pulse_hz"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not (math.isfinite(carrier) and math.isfinite(pulse)):
+            return None
+        if not (20.0 <= carrier <= 20000.0 and 0.1 <= pulse <= 100.0):
+            return None
+        return {"label": label, "carrier_hz": carrier, "pulse_hz": pulse}
+
+    try:
+        left = float(p["left_hz"])
+        right = float(p["right_hz"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (math.isfinite(left) and math.isfinite(right)):
+        return None
+    if not (20.0 <= left <= 20000.0 and 20.0 <= right <= 20000.0):
+        return None
+    return {"label": label, "left_hz": left, "right_hz": right}
+
 def get_user_presets() -> dict:
-    up = config.get("user_presets", {})
+    up = config.get("user_presets")
+    if not isinstance(up, dict):
+        up = {}
+
+    def _list(category):
+        raw = up.get(category)
+        if not isinstance(raw, list):
+            return []
+        cleaned = [_clean_preset(category, p) for p in raw]
+        return [p for p in cleaned if p is not None]
+
     return {
-        "Monaural": list(up.get("Monaural", [])),
-        "Binaural": list(up.get("Binaural", [])),
-        "Isochronic": list(up.get("Isochronic", [])),
+        "Monaural": _list("Monaural"),
+        "Binaural": _list("Binaural"),
+        "Isochronic": _list("Isochronic"),
     }
 
 def add_user_preset(category: str, label: str, left_hz: float, right_hz: float) -> None:
     category = _normalize_category(category)
-    try:
-        if category == "Isochronic":
-            preset_obj = {
-                "label": str(label).strip(),
-                "carrier_hz": float(right_hz),
-                "pulse_hz": float(left_hz),
-            }
-        else:
-            preset_obj = {
-                "label": str(label).strip(),
-                "left_hz": float(left_hz),
-                "right_hz": float(right_hz),
-            }
-    except ValueError:
-        raise ValueError("Invalid numeric value for frequencies.")
-    if not preset_obj["label"]:
+    label = str(label).strip()
+    if not label:
         raise ValueError("Preset Name Cannot be Empty")
+    if category == "Isochronic":
+        preset_obj = {"label": label, "carrier_hz": right_hz, "pulse_hz": left_hz}
+    else:
+        preset_obj = {"label": label, "left_hz": left_hz, "right_hz": right_hz}
+
+    cleaned = _clean_preset(category, preset_obj)
+    if cleaned is None:
+        raise ValueError("Invalid numeric value or out-of-range frequency.")
 
     up = get_user_presets()
-    up[category].append(preset_obj)
+    for i, p in enumerate(up[category]):
+        if p.get("label") == cleaned["label"]:
+            up[category][i] = cleaned
+            break
+    else:
+        up[category].append(cleaned)
     config["user_presets"] = up
     save_config(config)
 
@@ -367,6 +436,8 @@ def get_audio_config_from_ui() -> AudioConfig:
     except ValueError:
         raise ValueError("Please enter valid numeric values for volume.")
 
+    if not (0.0 <= left_volume_val <= 100.0) or not (0.0 <= right_volume_val <= 100.0):
+        raise ValueError("Volume must be between 0% and 100%.")
     if not (0.0 <= noise_volume_val <= 100.0):
         raise ValueError("Noise volume must be between 0% and 100%.")
 
@@ -567,7 +638,13 @@ class BinauralGenerator:
         left = self.cfg.left_volume * self.left_wave_func(phase_vec_l)
         right = self.cfg.right_volume * self.right_wave_func(phase_vec_r)
 
-        stereo = np.column_stack((left, right))
+        if self.cfg.beat_type == "monaural":
+            # Monaural beats mix both tones into one signal and send the same
+            # signal to both ears; the beat happens in the air.
+            mono = 0.5 * (left + right)
+            stereo = np.column_stack((mono, mono))
+        else:
+            stereo = np.column_stack((left, right))
 
         # Generate and mix noise before limiting
         if self.noise_gen:
@@ -575,7 +652,11 @@ class BinauralGenerator:
             # Add mono noise to both channels using broadcasting
             stereo += (noise * self.cfg.noise_volume)[:, np.newaxis]
 
-        # Stateless soft limiter/saturator
+        # Look-ahead peak limiter: keep the saturator inside [-1, 1] so the
+        # final clip is a safety net, not the normal path.
+        peak = float(np.max(np.abs(stereo))) if stereo.size else 0.0
+        if peak > 1.0:
+            stereo = stereo / peak
         stereo = np.tanh(stereo * self.drive) / self.tanh_drive
         stereo = np.clip(stereo, -1.0, 1.0)
 
@@ -694,6 +775,9 @@ class IsochronicGenerator:
             noise = self.noise_gen.generate(self.cfg.noise_type, frames)
             stereo += (noise * self.cfg.noise_volume)[:, np.newaxis]
 
+        peak = float(np.max(np.abs(stereo))) if stereo.size else 0.0
+        if peak > 1.0:
+            stereo = stereo / peak
         stereo = np.tanh(stereo * self.drive) / self.tanh_drive
         stereo = np.clip(stereo, -1.0, 1.0)
 
@@ -773,9 +857,12 @@ class AudioEngine:
                         if gen.is_finished:
                             raise sd.CallbackStop
 
-                    except Exception as e:
-                        if not isinstance(e, sd.CallbackStop):
-                            logger.error("Audio callback error", exc_info=True)
+                    except sd.CallbackStop:
+                        # Let sounddevice stop the stream instead of running
+                        # silence forever after the fade-out completed.
+                        raise
+                    except Exception:
+                        logger.error("Audio callback error", exc_info=True)
                         # Silence on error
                         outdata.fill(0)
 
@@ -837,6 +924,8 @@ class AudioEngine:
 
     def get_elapsed_time(self):
         if self.is_playing:
+            if self.generator is not None and self.current_config is not None:
+                return self.generator.samples_generated / self.current_config.sample_rate
             return time.time() - self.start_time
         return 0.0
     
@@ -847,6 +936,46 @@ class AudioEngine:
         return None
 
 audio_engine = AudioEngine()
+
+def _set_transport_state(playing):
+    """Disable Generate while playing; Stop stays readable and harmless idle."""
+    if generate_button is None:
+        return
+    try:
+        generate_button.config(state="normal" if not playing else "disabled")
+    except Exception:
+        logger.debug("Could not update the Generate button", exc_info=True)
+    if stop_button is not None:
+        try:
+            stop_button.config(
+                style="danger.TButton" if playing else "secondary.Outline.TButton",
+                state="normal" if playing else "disabled")
+        except Exception:
+            logger.debug("Could not update the Stop button style", exc_info=True)
+    try:
+        update_visual_button()
+    except Exception:
+        logger.debug("Could not refresh the visual-mode button", exc_info=True)
+
+def _clear_oscilloscope():
+    """Zero and redraw the oscilloscope when playback ends."""
+    if not (visualizer_canvas and line_left is not None and line_right is not None):
+        return
+    try:
+        if osc_plot_buffer_l is not None and np.any(osc_plot_buffer_l):
+            osc_plot_buffer_l.fill(0)
+            osc_plot_buffer_r.fill(0)
+            is_merged = config.get("osc_merge_waves", False)
+            if is_merged:
+                line_left.set_ydata(osc_plot_buffer_l)
+                line_right.set_ydata(osc_plot_buffer_r)
+            else:
+                line_left.set_ydata(0.5 + osc_plot_buffer_l * 0.5)
+                line_right.set_ydata(-0.5 + osc_plot_buffer_r * 0.5)
+            visualizer_canvas.draw_idle()
+    except Exception:
+        logger.debug("Could not clear the oscilloscope", exc_info=True)
+
 
 def stop_audio():
     global live_status_after_id
@@ -870,6 +999,13 @@ def stop_audio():
         logger.error(f"Error stopping audio: {e}", exc_info=True)
 
     play_mode = "manual"
+    _set_transport_state(False)
+    _clear_oscilloscope()
+    if status_var is not None:
+        try:
+            status_var.set("Stopped · press Generate Beat")
+        except Exception:
+            logger.debug("Could not update the stopped status", exc_info=True)
 
 
 # =============================================================================
@@ -1052,22 +1188,29 @@ def update_visual_button():
     if visual_toggle_button is None or visual_status_label is None:
         return
     if visual_mode_active:
-        visual_toggle_button.config(text="Close visual mode")
+        visual_toggle_button.config(text="Close visual mode", bootstyle="success",
+                                    state="normal")
         visual_status_label.config(
             text=visual_active_status or
             "Visual mode active - exit with any key")
         return
+    if not audio_engine.is_playing:
+        visual_toggle_button.config(text="Visual mode", bootstyle="secondary",
+                                    state="disabled")
+        visual_status_label.config(text="Visual: start playback to enable")
+        return
     try:
         req, cap = compute_visual_capability()
     except (ValueError, TypeError):
-        visual_toggle_button.config(text="Visual mode")
+        visual_toggle_button.config(text="Visual mode", bootstyle="secondary",
+                                    state="disabled")
         visual_status_label.config(text="Visual mode: enter a valid rate")
         return
     if not req["rate_hz"]:
         # Fresh 432/432 entries: no beat yet - guide instead of gate-error.
-        visual_toggle_button.config(text="Visual mode")
-        visual_status_label.config(
-            text="Visual: enter a beat frequency to enable the strobe")
+        visual_toggle_button.config(text="Visual mode", bootstyle="secondary",
+                                    state="disabled")
+        visual_status_label.config(text="Visual: enter a beat frequency")
         return
     label = visual.capability_label(cap, req["rate_hz"])
     if req["mode"] == "ramp":
@@ -1077,7 +1220,14 @@ def update_visual_button():
         note = f"{visual_last_reason} - {note}"
         visual_last_reason = None
     state_txt = cap.state.replace("_", " ")
-    visual_toggle_button.config(text=f"Visual mode - {state_txt}")
+    style = {
+        visual.STATE_EXACTO: "success-outline",
+        visual.STATE_APROXIMADO: "warning-outline",
+        visual.STATE_ARMONICO: "info-outline",
+        visual.STATE_NO_DISPONIBLE: "danger-outline",
+    }.get(cap.state, "secondary")
+    visual_toggle_button.config(text=f"Visual mode - {state_txt}",
+                                bootstyle=style, state="normal")
     visual_status_label.config(text=f"Visual: {label} - {note}")
 
 
@@ -1103,13 +1253,18 @@ def toggle_visual_mode():
             return
         save_visual_setting("photosensitive_consent", True)
     if not settings["refresh_hz"]:
-        if messagebox.askyesno(
+        if not messagebox.askyesno(
                 "Screen calibration",
                 "There is no saved screen calibration. Visual mode measures "
                 "the real refresh rate of your screen to honestly decide "
                 "which rhythms it can emit.\n\nCalibrate now? (~2s "
                 "full-screen)"):
-            run_screen_calibration()
+            messagebox.showinfo(
+                "Visual mode",
+                "Visual mode needs a screen calibration before it can start. "
+                "Run Settings > Visual > Recalibrate screen when you are ready.")
+            return
+        run_screen_calibration()
     try:
         req, cap = compute_visual_capability()
     except (ValueError, TypeError) as e:
@@ -1652,6 +1807,12 @@ def toggle_oscilloscope_window():
 # the window; cleared when a new export starts.
 export_cancel_event = threading.Event()
 
+# The export worker never touches Tk. It posts events here and the main
+# thread drains them with root.after (Tkinter is not thread-safe).
+export_events = queue.Queue()
+export_in_progress = False
+export_thread = None
+
 class _StreamingWavWriter:
     """Incremental float32 stereo WAV writer.
 
@@ -1715,6 +1876,7 @@ def _run_export_thread(cfg, filename, duration, progress_win, progress_bar, prog
         # the partial file is removed and no completion callback fires.
         if cancel_event is not None and cancel_event.is_set():
             logger.info("Export cancelled; no file written.")
+            export_events.put(("cancelled", None))
             return
 
         with open(filename, "wb") as fh:
@@ -1743,16 +1905,7 @@ def _run_export_thread(cfg, filename, duration, progress_win, progress_bar, prog
                 frames_written = end_idx
 
                 percent = (frames_written / total_frames) * 100
-
-                def update_ui(p=percent):
-                    try:
-                        if progress_win.winfo_exists():
-                            progress_bar['value'] = p
-                            progress_label.config(text=f"Generating... {int(p)}%")
-                    except Exception:
-                        logger.debug("Could not update export progress", exc_info=True)
-
-                root.after(0, update_ui)
+                export_events.put(("progress", percent))
 
             if cancelled:
                 # Partial file is discarded below, once the handle is closed
@@ -1761,19 +1914,24 @@ def _run_export_thread(cfg, filename, duration, progress_win, progress_bar, prog
             else:
                 writer.flush_and_sync()
                 writer = None
-                root.after(0, lambda: on_success(filename))
+                export_events.put(("success", filename))
 
         if writer is not None:
             _discard_partial_export_file(filename)
             writer = None
+            export_events.put(("cancelled", None))
 
     except Exception as e:
         if writer is not None:
             _discard_partial_export_file(filename)
-        root.after(0, lambda: on_error(e))
+        export_events.put(("error", e))
 
 def export_audio_file():
     """Initiates the audio export process with UI dialogs."""
+    global export_in_progress, export_thread
+    if export_in_progress:
+        messagebox.showinfo("Export", "An export is already running.")
+        return
     stop_audio()
 
     try:
@@ -1816,31 +1974,78 @@ def export_audio_file():
         progress_bar = ttk.Progressbar(progress_win, mode='determinate')
         progress_bar.pack(fill=tk.X, padx=20, pady=10)
 
-        def on_success(fname):
+        def close_progress():
+            export_cancel_event.set()
+
+        progress_win.protocol("WM_DELETE_WINDOW", close_progress)
+
+        def finish_progress():
             try:
                 if progress_win.winfo_exists():
                     progress_win.destroy()
-                logger.info(f"Exported audio to {fname}")
-                messagebox.showinfo("Export Complete", f"Saved to {fname}")
             except Exception:
-                logger.debug("Could not finalize the export success dialog", exc_info=True)
+                logger.debug("Could not close the export progress window", exc_info=True)
 
-        def on_error(e):
+        def poll_events():
+            global export_in_progress
+            terminal = False
+            while True:
+                try:
+                    kind, payload = export_events.get_nowait()
+                except queue.Empty:
+                    break
+                if kind == "progress":
+                    try:
+                        if progress_win.winfo_exists():
+                            progress_bar["value"] = payload
+                            progress_label.config(
+                                text=f"Generating... {int(payload)}%")
+                    except Exception:
+                        logger.debug("Could not update export progress", exc_info=True)
+                elif kind == "success":
+                    terminal = True
+                    finish_progress()
+                    logger.info(f"Exported audio to {payload}")
+                    messagebox.showinfo("Export Complete", f"Saved to {payload}")
+                elif kind == "error":
+                    terminal = True
+                    finish_progress()
+                    logger.error(f"Export failed: {payload}")
+                    messagebox.showerror("Export Error", f"Export failed: {payload}")
+                elif kind == "cancelled":
+                    terminal = True
+                    finish_progress()
+            if terminal:
+                export_in_progress = False
+                return
+            if export_in_progress:
+                try:
+                    root.after(50, poll_events)
+                except tk.TclError:
+                    export_in_progress = False
+
+        # Drop events from a previous run, then start the worker. All Tk
+        # access stays on the main thread through poll_events.
+        while True:
             try:
-                if progress_win.winfo_exists():
-                    progress_win.destroy()
-                logger.error("Export failed", exc_info=True)
-                messagebox.showerror("Export Error", f"Export failed: {str(e)}")
-            except Exception:
-                logger.debug("Could not finalize the export error dialog", exc_info=True)
-
+                export_events.get_nowait()
+            except queue.Empty:
+                break
         export_cancel_event.clear()
-        t = threading.Thread(target=_run_export_thread, args=(cfg, filename, duration, progress_win, progress_bar, progress_label, on_success, on_error, export_cancel_event))
-        t.start()
+        export_in_progress = True
+        export_thread = threading.Thread(
+            target=_run_export_thread,
+            args=(cfg, filename, duration, progress_win, progress_bar,
+                  progress_label, None, None, export_cancel_event),
+            daemon=True)
+        export_thread.start()
+        root.after(50, poll_events)
 
     except ValueError as e:
+        export_in_progress = False
         messagebox.showerror("Input Error", str(e))
     except Exception as e:
+        export_in_progress = False
         logger.error("Export initialization failed", exc_info=True)
         messagebox.showerror("Export Error", str(e))
 
@@ -1872,6 +2077,7 @@ def play_audio():
             manual_right_hz = cfg.right_frequency
 
         audio_engine.start(cfg)
+        _set_transport_state(True)
 
         if live_status_after_id is None:
             update_live_status()
@@ -1879,14 +2085,16 @@ def play_audio():
         # The visual gate can change (ramp mode rewrites the entries)
         update_visual_button()
     except ValueError as e:
+         _set_transport_state(False)
          messagebox.showerror("Input Error", str(e))
     except Exception as e:
+        _set_transport_state(False)
         logger.error("Error playing audio", exc_info=True)
         messagebox.showerror("Error", f"An unexpected error occurred: {e}")
 
 def show_about():
     about_text = """
-This project is free for personal use under the Aegean License 1.1 (AL-1.1); commercial use needs the Aegean Commercial License 1.0 (ACL-1.0). I appreciate any donations made on Patreon.
+This project is licensed under the Apache License, Version 2.0. Commercial use is permitted under the same terms. I appreciate any donations made on Patreon.
 
 Social Media Accounts:
 
@@ -1905,6 +2113,8 @@ def set_theme(theme_name: str):
         save_config(config)
         if theme_menu_var is not None:
             theme_menu_var.set(theme_name)
+        if osc_window and visualizer_canvas:
+            set_osc_colors(config.get("osc_colors", next(iter(OSC_COLOR_PALETTES))))
     except Exception as e:
         messagebox.showerror("Theme Error", str(e))
 
@@ -1920,7 +2130,8 @@ def export_config_json():
         if not out_path:
             return
 
-        Path(out_path).write_text(json.dumps(dict(config), indent=2), encoding="utf-8")
+        Path(out_path).write_text(
+            json.dumps(dict(config), indent=2, allow_nan=False), encoding="utf-8")
         messagebox.showinfo("Export", f"Exported configuration to:\n{out_path}")
     except Exception as e:
         messagebox.showerror("Export Error", str(e))
@@ -1946,35 +2157,19 @@ def import_config_json():
         if not isinstance(up, dict):
             up = {}
 
-        def _validate_presets(presets_list):
-            valid_presets = []
+        def _validate_presets(presets_list, category):
             if not isinstance(presets_list, list):
                 return []
-            for p in presets_list:
-                if not isinstance(p, dict) or "label" not in p or not isinstance(p["label"], str):
-                    continue
-                if "carrier_hz" in p and "pulse_hz" in p:
-                    try:
-                        p["carrier_hz"] = float(p["carrier_hz"])
-                        p["pulse_hz"] = float(p["pulse_hz"])
-                        valid_presets.append(p)
-                    except (ValueError, TypeError):
-                        continue
-                elif "left_hz" in p and "right_hz" in p:
-                    try:
-                        p["left_hz"] = float(p["left_hz"])
-                        p["right_hz"] = float(p["right_hz"])
-                        valid_presets.append(p)
-                    except (ValueError, TypeError):
-                        continue
-            return valid_presets
+            cleaned = [_clean_preset(category, p) for p in presets_list]
+            return [p for p in cleaned if p is not None]
 
-        new_config = {
-            "user_presets": {
-                "Monaural": _validate_presets(up.get("Monaural")),
-                "Binaural": _validate_presets(up.get("Binaural")),
-                "Isochronic": _validate_presets(up.get("Isochronic")),
-            }
+        # Keep settings the profile does not carry (visual mode calibration,
+        # consent flags, etc.) instead of silently deleting them.
+        new_config = dict(config)
+        new_config["user_presets"] = {
+            "Monaural": _validate_presets(up.get("Monaural"), "Monaural"),
+            "Binaural": _validate_presets(up.get("Binaural"), "Binaural"),
+            "Isochronic": _validate_presets(up.get("Isochronic"), "Isochronic"),
         }
 
         if "theme" in imported:
@@ -1991,7 +2186,6 @@ def import_config_json():
             new_config["osc_merge_waves"] = imported["osc_merge_waves"]
 
         config = new_config
-        save_config(config)
 
         # Apply theme if available
         theme = config.get("theme")
@@ -2001,8 +2195,19 @@ def import_config_json():
             except Exception:
                 logger.debug("Could not apply the imported theme", exc_info=True)
 
-        # Rebuild preset buttons to reflect imported presets
+        # Refresh widgets that mirror config values.
+        if theme_menu_var is not None and config.get("theme"):
+            theme_menu_var.set(config["theme"])
+        if osc_palette_var is not None:
+            osc_palette_var.set(config.get("osc_colors", next(iter(OSC_COLOR_PALETTES))))
+        if osc_merge_var is not None:
+            osc_merge_var.set(config.get("osc_merge_waves", False))
+
+        # Rebuild presets first; the category-aware validation above guarantees
+        # every stored entry has the keys this function indexes.
         build_preset_buttons()
+        save_config(config)
+        update_visual_button()
 
         messagebox.showinfo("Import", f"Imported configuration from:\n{in_path}")
     except Exception as e:
@@ -2027,37 +2232,134 @@ def apply_preset(left_hz: float = 0, right_hz: float = 0, category: str = "Binau
         left_frequency_entry.insert(0, str(left_hz))
         right_frequency_entry.insert(0, str(right_hz))
         if beat_type_var:
-            beat_type_var.set("binaural")
+            beat_type_var.set("monaural" if category == "Monaural" else "binaural")
+
+    # A preset describes a manual setting; leaving ramp enabled would make
+    # get_audio_config_from_ui ignore the frequencies just applied.
+    if ramp_enabled_var is not None:
+        ramp_enabled_var.set(False)
 
     # The visual gate state depends on the active rhythm
     update_visual_button()
 
 
+def _preset_filter_category():
+    value = preset_filter_var.get() if preset_filter_var is not None else "Binaural"
+    return value if value in ("Binaural", "Monaural", "Isochronic") else "Binaural"
+
+def _selected_preset():
+    category = _preset_filter_category()
+    label = preset_select_var.get() if preset_select_var is not None else ""
+    for p in get_all_presets().get(category, []):
+        if p.get("label") == label:
+            return category, p
+    return category, None
+
+def _brainwave_state(hz):
+    for label, (low, high) in presets.BRAINWAVE_RANGES.items():
+        if low <= hz <= high:
+            return label.split(" (")[0]
+    return ""
+
+def _refresh_preset_actions():
+    category, p = _selected_preset()
+    if load_preset_button is not None:
+        try:
+            load_preset_button.config(state="normal" if p is not None else "disabled")
+        except Exception:
+            logger.debug("Could not update the Load Preset button", exc_info=True)
+    if delete_selected_button is not None:
+        try:
+            is_user_preset = p is not None and any(
+                up.get("label") == p.get("label")
+                for up in get_user_presets().get(category, []))
+            delete_selected_button.config(
+                state="normal" if is_user_preset else "disabled",
+                style=("danger.Outline.TButton" if is_user_preset
+                       else "secondary.Outline.TButton"))
+        except Exception:
+            logger.debug(
+                "Could not update the Delete Selected button", exc_info=True)
+
+def update_preset_info(*args):
+    if preset_info_var is None:
+        return
+    category, p = _selected_preset()
+    if p is None:
+        preset_info_var.set("No presets in this category.")
+        _refresh_preset_actions()
+        return
+    if category == "Isochronic":
+        pulse = float(p.get("pulse_hz", 0.0))
+        state = _brainwave_state(pulse)
+        parts = [f"Pulse {pulse:.1f} Hz"]
+        if state:
+            parts.append(state)
+        parts.append(f"carrier {float(p.get('carrier_hz', 0.0)):.0f} Hz")
+        preset_info_var.set(" · ".join(parts))
+    else:
+        left = float(p.get("left_hz", 0.0))
+        right = float(p.get("right_hz", 0.0))
+        beat = abs(right - left)
+        state = _brainwave_state(beat)
+        parts = [f"Beat {beat:.1f} Hz"]
+        if state:
+            parts.append(state)
+        parts.append(f"L {left:.0f} / R {right:.0f} Hz")
+        preset_info_var.set(" · ".join(parts))
+    _refresh_preset_actions()
+
+def refresh_preset_selector(*args):
+    if preset_select_combo is None or preset_select_var is None:
+        return
+    category = _preset_filter_category()
+    labels = [p.get("label", "") for p in get_all_presets().get(category, [])]
+    if not labels:
+        preset_select_combo.config(values=["(No presets in this category)"])
+        preset_select_var.set("")
+        update_preset_info()
+        return
+    preset_select_combo.config(values=labels)
+    if preset_select_var.get() not in labels:
+        preset_select_var.set(labels[0])
+    update_preset_info()
+
+def load_selected_preset():
+    category, p = _selected_preset()
+    if p is None:
+        messagebox.showinfo("Presets", "Select a preset first.")
+        return
+    if category == "Isochronic":
+        apply_preset(0, 0, "Isochronic",
+                     carrier_hz=p.get("carrier_hz", 200.0),
+                     pulse_hz=p.get("pulse_hz", 10.0))
+    else:
+        apply_preset(p.get("left_hz", 0.0), p.get("right_hz", 0.0), category)
+    if status_var is not None:
+        try:
+            status_var.set(f"Loaded {p.get('label', 'preset')} · press Generate Beat")
+        except Exception:
+            logger.debug("Could not report the loaded preset", exc_info=True)
+
+def delete_selected_preset():
+    category, p = _selected_preset()
+    if p is None:
+        messagebox.showinfo("Presets", "Select a preset first.")
+        return
+    label = p.get("label", "")
+    user_presets = get_user_presets().get(category, [])
+    if not any(up.get("label") == label for up in user_presets):
+        messagebox.showinfo("Presets", "Built-in presets cannot be deleted.")
+        return
+    if not messagebox.askyesno("Remove Preset", f"Remove user preset '{label}'?"):
+        return
+    if remove_user_preset(category, label):
+        refresh_preset_selector()
+        messagebox.showinfo("Preset Removed", f"Removed preset '{label}'")
+
 def build_preset_buttons():
-    allp = get_all_presets()
-    for w in binaural_monaural_frame.winfo_children():
-        w.destroy()
-    for w in isochronic_beats_frame.winfo_children():
-        w.destroy()
-
-    combined_presets = allp["Binaural"] + allp["Monaural"]
-    for i, p in enumerate(combined_presets):
-        btn = ttk.Button(
-            binaural_monaural_frame,
-            text=p["label"],
-            command=lambda l=p["left_hz"], r=p["right_hz"], c="Binaural": apply_preset(l, r, c)
-        )
-        btn.grid(row=i, column=0, padx=6, pady=2, sticky="ew")
-
-    for i, p in enumerate(allp["Isochronic"]):
-        carrier = p.get("carrier_hz", p.get("right_hz", 200.0))
-        pulse = p.get("pulse_hz", p.get("left_hz", 10.0))
-        btn = ttk.Button(
-            isochronic_beats_frame,
-            text=p["label"],
-            command=lambda c=carrier, pl=pulse: apply_preset(0, 0, "Isochronic", carrier_hz=c, pulse_hz=pl)
-        )
-        btn.grid(row=i, column=0, padx=6, pady=2, sticky="ew")
+    """Compatibility alias: the preset library now refreshes a selector."""
+    refresh_preset_selector()
 
 def save_current_as_preset():
     try:
@@ -2070,10 +2372,16 @@ def save_current_as_preset():
             return
 
         category = preset_category_var.get().strip()
-        # Combined UI label carries both words; auto-split so Monaural user
-        # presets are actually reachable (left == right -> Monaural).
+        # Combined UI label carries both words; the active beat type decides
+        # which store the preset belongs to.
         if is_combined_beat_label(category) or not category:
-            category = "Monaural" if abs(right_hz - left_hz) <= 1e-9 else "Binaural"
+            bt = beat_type_var.get() if beat_type_var else "binaural"
+            if bt == "monaural":
+                category = "Monaural"
+            elif bt == "isochronic":
+                category = "Isochronic"
+            else:
+                category = "Monaural" if abs(right_hz - left_hz) <= 1e-9 else "Binaural"
 
         if _normalize_category(category) == "Isochronic":
             if not (0.1 <= left_hz <= 100.0):
@@ -2152,6 +2460,10 @@ def update_live_status():
                 status_var.set(
                     f"Isochronic: {beat:.2f} Hz Beat | Carrier: {ramp_carrier_hz:.2f} Hz | Remaining: {rem_m:02d}:{rem_s:02d}"
                 )
+            elif current_beat_type == "monaural":
+                status_var.set(
+                    f"Monaural: {beat:.2f} Hz Beat | Tones: {lf:.2f} / {rf:.2f} Hz | Remaining: {rem_m:02d}:{rem_s:02d}"
+                )
             else:
                 status_var.set(
                     f"Beat: {beat:.2f} Hz | L: {lf:.2f} Hz | R: {rf:.2f} Hz | Remaining: {rem_m:02d}:{rem_s:02d}"
@@ -2161,13 +2473,16 @@ def update_live_status():
             current_beat_type = beat_type_var.get() if beat_type_var else "binaural"
             if current_beat_type == "isochronic":
                 status_var.set(f"Isochronic: {manual_left_hz:.2f} Hz Beat | Carrier: {manual_right_hz:.2f} Hz")
+            elif current_beat_type == "monaural":
+                status_var.set(
+                    f"Monaural: {beat:.2f} Hz Beat | Tones: {manual_left_hz:.2f} / {manual_right_hz:.2f} Hz")
             else:
                 status_var.set(f"Beat: {beat:.2f} Hz | L: {manual_left_hz:.2f} Hz | R: {manual_right_hz:.2f} Hz")
     else:
-        status_var.set("Beat: — Hz | L: — Hz | R: — Hz")
+        status_var.set("Ready · press Generate Beat")
 
     # Update Oscilloscope
-    if visualizer_canvas:
+    if visualizer_canvas and line_left is not None and line_right is not None:
         try:
             is_merged = config.get("osc_merge_waves", False)
             block = audio_engine.get_last_block()
@@ -2195,28 +2510,26 @@ def update_live_status():
                 visualizer_canvas.draw_idle()
 
             elif not audio_engine.is_playing:
-                # Clear the buffers and the plot when stopped
-                if osc_plot_buffer_l is not None and np.any(osc_plot_buffer_l):
-                    osc_plot_buffer_l.fill(0)
-                    osc_plot_buffer_r.fill(0)
-                    if is_merged:
-                        line_left.set_ydata(osc_plot_buffer_l)
-                        line_right.set_ydata(osc_plot_buffer_r)
-                    else:
-                        line_left.set_ydata(0.5 + osc_plot_buffer_l * 0.5)
-                        line_right.set_ydata(-0.5 + osc_plot_buffer_r * 0.5)
-                    visualizer_canvas.draw_idle()
+                _clear_oscilloscope()
         except Exception:
             # The window might have been closed during this update.
             logger.debug("Live oscilloscope update skipped", exc_info=True)
 
-    live_status_after_id = root.after(50, update_live_status)
+    if audio_engine.is_playing:
+        try:
+            live_status_after_id = root.after(50, update_live_status)
+        except tk.TclError:
+            live_status_after_id = None
+    else:
+        live_status_after_id = None
 
 def on_close():
     try:
         if visual_mode_active:
             close_visual_mode()
         export_cancel_event.set()
+        if export_thread is not None and export_thread.is_alive():
+            export_thread.join(timeout=1.0)
         stop_audio()
     finally:
         try:
@@ -2225,21 +2538,21 @@ def on_close():
             logger.error("Error closing application", exc_info=True)
 
 def create_frequency_control_frame(parent, title, column, waveform_options, default_freq="432", default_vol="50", default_waveform="Sine"):
-    frame = tb.Labelframe(parent, text=title, bootstyle="secondary")
-    frame.grid(row=0, column=column, padx=8, pady=6, sticky="nsew")
+    frame = tb.Labelframe(parent, text=title, style="Card.TLabelframe")
+    frame.grid(row=1, column=column, padx=8, pady=6, sticky="nsew")
     frame.columnconfigure(0, weight=1)
     frame.columnconfigure(1, weight=1)
 
     freq_label = tb.Label(frame, text="Frequency (Hz):")
     freq_label.grid(row=0, column=0, padx=8, pady=4, sticky="e")
     freq_entry = tb.Entry(frame, width=12)
-    freq_entry.grid(row=0, column=1, padx=8, pady=4, sticky="w")
+    freq_entry.grid(row=0, column=1, padx=8, pady=4, sticky="ew")
     freq_entry.insert(0, default_freq)
 
     vol_label = tb.Label(frame, text="Volume (%):")
     vol_label.grid(row=1, column=0, padx=8, pady=4, sticky="e")
     vol_entry = tb.Entry(frame, width=12)
-    vol_entry.grid(row=1, column=1, padx=8, pady=4, sticky="w")
+    vol_entry.grid(row=1, column=1, padx=8, pady=4, sticky="ew")
     vol_entry.insert(0, default_vol)
 
     waveform_label = tb.Label(frame, text="Waveform:")
@@ -2252,7 +2565,7 @@ def create_frequency_control_frame(parent, title, column, waveform_options, defa
         width=11,
         state="readonly"
     )
-    waveform_combobox.grid(row=2, column=1, padx=8, pady=4, sticky="w")
+    waveform_combobox.grid(row=2, column=1, padx=8, pady=4, sticky="ew")
     waveform_combobox.set(default_waveform)
 
     return freq_entry, vol_entry, waveform_var, waveform_combobox, freq_label, vol_label, waveform_label, frame
@@ -2264,8 +2577,11 @@ def main():
     global right_frequency_entry, right_volume_entry, right_waveform_var, right_waveform_combobox
     global monaural_beats_frame, binaural_beats_frame, isochronic_beats_frame, binaural_monaural_frame
     global preset_name_entry, preset_category_var
+    global preset_filter_var, preset_select_var, preset_select_combo, preset_info_var
+    global load_preset_button, delete_selected_button, save_preset_button
     global carrier_entry, start_beat_entry, end_beat_entry, ramp_minutes_entry, noise_type_var, noise_volume_entry
     global status_var, ramp_enabled_var, osc_merge_var, beat_type_var
+    global generate_button, stop_button
     global visual_toggle_button, visual_status_label, visual_intensity_var
     global visual_harmonics_var, theme_menu_var, osc_palette_var
 
@@ -2274,6 +2590,7 @@ def main():
         print("========================================")
         print("SCIENTIFIC VERIFICATION & DEBUG REPORT")
         print("========================================")
+        debug_failed = False
         try:
             # Generate a test signal: 432 Hz Carrier, 10 Hz Beat (Alpha)
             print("[INFO] Generating 1s test signal (432Hz Carrier, 10Hz Beat)...")
@@ -2307,6 +2624,7 @@ def main():
             errors = verification.validate_signal(audio, 44100, 427.0, 437.0, 1.0)
 
             if errors:
+                debug_failed = True
                 print("[FAIL] Signal Verification Failed:")
                 for e in errors:
                     print(f"  - {e}")
@@ -2321,6 +2639,7 @@ def main():
             print("\n[INFO] Running Export Validation...")
             exp_errors = verification.validate_export(BinauralGenerator, test_cfg, 1.0)
             if exp_errors:
+                debug_failed = True
                 print("[FAIL] Export Verification Failed:")
                 for e in exp_errors:
                     print(f"  - {e}")
@@ -2328,19 +2647,16 @@ def main():
                 print("[PASS] Export Verification Passed.")
 
         except Exception as e:
+            debug_failed = True
             print(f"[ERROR] Debug execution failed: {e}")
             import traceback
             traceback.print_exc()
 
         print("========================================")
-        # Continue to app or exit?
-        # Usually debug report prints and exits or prints and continues.
-        # If the user just wants the report, they might prefer exit.
-        # But if they use --debug to debug the running app, they want it to run.
-        # I'll let it run.
+        sys.exit(1 if debug_failed else 0)
 
     root = tb.Window(themename=initial_theme)
-    root.title("NeuralBeat 1.0.0")
+    root.title("NeuralBeat 1.0.1")
     
     # Set window icon
     try:
@@ -2357,18 +2673,44 @@ def main():
     root.columnconfigure(1, weight=1)
     root.columnconfigure(2, weight=2)
     root.rowconfigure(2, weight=1)
-    root.minsize(1000, 640)
+    root.minsize(1000, 730)
 
     root.style.configure("Status.TLabel", font=("Segoe UI", 10))
+    card_bg = root.style.colors.bg
+    root.style.configure(
+        "Card.TLabelframe",
+        background=card_bg, bordercolor="#4B5563", borderwidth=1, relief="solid")
+    root.style.configure(
+        "Card.TLabelframe.Label",
+        background=card_bg, foreground="#F3F4F6", font=("Segoe UI", 11, "bold"))
+    root.style.configure(
+        "Section.TLabel", font=("Segoe UI", 9, "bold"), foreground="#A1A1AA")
+    # Keep disabled values readable instead of nearly invisible on the dark theme.
+    root.style.map(
+        "TEntry",
+        foreground=[("disabled", "#9CA3AF")],
+        fieldbackground=[("disabled", "#242424")],
+        bordercolor=[("disabled", "#333333")],
+        lightcolor=[("disabled", "#333333")],
+        darkcolor=[("disabled", "#333333")],
+    )
+    for style_name in (
+            "TButton", "Toolbutton", "danger.Outline.TButton",
+            "secondary.Outline.TButton", "primary.TButton",
+            "primary.Outline.TButton", "danger.TButton", "secondary.TButton"):
+        root.style.map(style_name, foreground=[("disabled", "#9CA3AF")])
+    # White on the theme's #E74C3C is 3.82:1; darken the fill for AA.
+    root.style.configure(
+        "danger.TButton", background="#C0392B", foreground="#FFFFFF")
+    # Outline danger is used for the preset delete action; make its label
+    # readable instead of the theme's dark red on dark gray.
+    root.style.configure(
+        "danger.Outline.TButton", foreground="#F87171", bordercolor="#E74C3C")
 
     osc_merge_var = tk.BooleanVar(value=config.get("osc_merge_waves", False))
-    status_var = tk.StringVar(value="Beat: — Hz | L: — Hz | R: — Hz")
+    status_var = tk.StringVar(value="Stopped")
 
-    menu_bar = tk.Menu(root)
-    root.config(menu=menu_bar)
-
-    settings_menu = tk.Menu(menu_bar, tearoff=False)
-    menu_bar.add_cascade(label="Settings", menu=settings_menu)
+    settings_menu = tk.Menu(root, tearoff=False)
 
     user_profile_menu = tk.Menu(settings_menu, tearoff=False)
     settings_menu.add_cascade(label="User Profile", menu=user_profile_menu)
@@ -2409,7 +2751,7 @@ def main():
     # --- Visual strobe mode ---
     visual_settings_menu = tk.Menu(settings_menu, tearoff=False)
     settings_menu.add_cascade(label="Visual", menu=visual_settings_menu)
-    visual_settings_menu.add_command(label="Recalibrate screen",
+    visual_settings_menu.add_command(label="Recalibrate Screen",
                                       command=run_screen_calibration)
     visual_settings_menu.add_separator()
     visual_intensity_var = tk.StringVar(value=get_visual_settings()["intensity"])
@@ -2429,12 +2771,52 @@ def main():
         variable=visual_harmonics_var, command=on_visual_harmonics_toggle)
     visual_settings_menu.add_separator()
     visual_settings_menu.add_command(
-        label="Revoke photosensitive consent",
+        label="Revoke Photosensitive Consent",
         command=revoke_photosensitive_consent)
 
-    help_menu = tk.Menu(menu_bar, tearoff=False)
-    menu_bar.add_cascade(label="Help", menu=help_menu)
+    help_menu = tk.Menu(root, tearoff=False)
     help_menu.add_command(label="About", command=show_about)
+
+    for _menu in (settings_menu, user_profile_menu, theme_menu,
+                  osc_menu, color_menu, visual_settings_menu, help_menu):
+        _menu.configure(
+            bg=card_bg, fg="#E5E7EB", activebackground="#375A7F",
+            activeforeground="#FFFFFF", relief="solid", borderwidth=1)
+
+    menu_frame = tb.Frame(root, padding=(10, 3))
+    menu_frame.grid(row=0, column=0, columnspan=3, sticky="ew")
+    menu_rule = tk.Frame(menu_frame, bg="#3F3F46", height=1)
+    menu_rule.pack(side="bottom", fill="x")
+    settings_button = tk.Menubutton(
+        menu_frame, text="Settings", menu=settings_menu, underline=0,
+        bg=card_bg, fg="#E5E7EB", activebackground="#375A7F",
+        activeforeground="#FFFFFF", relief="flat", borderwidth=0,
+        highlightthickness=1, highlightbackground="#3F3F46",
+        highlightcolor="#375A7F", takefocus=True)
+    settings_button.pack(side="left", padx=(0, 8), pady=3)
+    settings_button.configure(padx=8)
+    help_button = tk.Menubutton(
+        menu_frame, text="Help", menu=help_menu, underline=0,
+        bg=card_bg, fg="#E5E7EB", activebackground="#375A7F",
+        activeforeground="#FFFFFF", relief="flat", borderwidth=0,
+        highlightthickness=1, highlightbackground="#3F3F46",
+        highlightcolor="#375A7F", takefocus=True)
+    help_button.pack(side="left", pady=3)
+    help_button.configure(padx=8)
+    for _button in (settings_button, help_button):
+        _button.bind("<Enter>", lambda e: e.widget.configure(bg="#3A3A40"))
+        _button.bind("<Leave>", lambda e: e.widget.configure(bg=card_bg))
+
+    def _post_menu(button, menu):
+        menu.post(button.winfo_rootx(),
+                  button.winfo_rooty() + button.winfo_height())
+
+    for _button, _menu in ((settings_button, settings_menu),
+                           (help_button, help_menu)):
+        _button.bind("<Return>",
+                     lambda e, b=_button, m=_menu: _post_menu(b, m))
+        _button.bind("<space>",
+                     lambda e, b=_button, m=_menu: _post_menu(b, m))
 
     beat_type_var = tk.StringVar(value="binaural")
     left_frequency_entry, left_volume_entry, left_waveform_var, left_waveform_combobox, left_freq_label, left_vol_label, left_waveform_lbl, left_freq_frame = create_frequency_control_frame(
@@ -2450,13 +2832,22 @@ def main():
         if bt == "isochronic":
             left_freq_label.config(text="Pulse Rate (Hz):")
             right_freq_label.config(text="Carrier Tone (Hz):")
-            left_freq_frame.config(text="Isochronic Tone Settings")
-            right_freq_frame.config(text="Isochronic Tone Settings")
+            left_freq_frame.config(text="Isochronic Pulse")
+            right_freq_frame.config(text="Isochronic Carrier")
             # The isochronic generator is mono; the right volume and waveform do not apply.
             right_vol_label.grid_remove()
             right_volume_entry.grid_remove()
             right_waveform_lbl.grid_remove()
             right_waveform_combobox.grid_remove()
+        elif bt == "monaural":
+            left_freq_label.config(text="Tone 1 (Hz):")
+            right_freq_label.config(text="Tone 2 (Hz):")
+            left_freq_frame.config(text="Monaural Tone 1")
+            right_freq_frame.config(text="Monaural Tone 2")
+            right_vol_label.grid()
+            right_volume_entry.grid()
+            right_waveform_lbl.grid()
+            right_waveform_combobox.grid()
         else:
             left_freq_label.config(text="Frequency (Hz):")
             right_freq_label.config(text="Frequency (Hz):")
@@ -2471,78 +2862,177 @@ def main():
     update_freq_labels()
 
     # Presets UI (built-in presets.py + user presets from config.json)
-    presets_frame = tb.Labelframe(root, text="Sound Presets", bootstyle="secondary")
-    presets_frame.grid(row=0, column=2, rowspan=3, padx=8, pady=6, sticky="nsew")
+    presets_frame = tb.Labelframe(root, text="Sound Presets", style="Card.TLabelframe")
+    presets_frame.grid(row=1, column=2, rowspan=2, padx=8, pady=6, sticky="nsew")
     presets_frame.columnconfigure(0, weight=1)
     presets_frame.columnconfigure(1, weight=1)
-    presets_frame.rowconfigure(0, weight=1)
+    presets_frame.rowconfigure(0, weight=0)
     presets_frame.rowconfigure(1, weight=0)
+    presets_frame.rowconfigure(2, weight=1)
+    presets_frame.rowconfigure(3, weight=0)
 
-    binaural_monaural_frame = tb.Labelframe(presets_frame, text="Binaural / Monaural", bootstyle="dark")
-    binaural_monaural_frame.grid(row=0, column=0, padx=4, pady=4, sticky="nsew")
-    binaural_monaural_frame.columnconfigure(0, weight=1)
+    preset_filter_var = tk.StringVar(value="Binaural")
+    preset_select_var = tk.StringVar(value="")
+    preset_info_var = tk.StringVar(value="")
 
-    isochronic_beats_frame = tb.Labelframe(presets_frame, text="Isochronic Tone", bootstyle="dark")
-    isochronic_beats_frame.grid(row=0, column=1, padx=4, pady=4, sticky="nsew")
-    isochronic_beats_frame.columnconfigure(0, weight=1)
+    selector_frame = tb.Frame(
+        presets_frame, padding=(8, 8, 8, 8))
+    selector_frame.grid(row=0, column=0, columnspan=2, padx=4, pady=(8, 4), sticky="new")
+    selector_frame.columnconfigure(0, minsize=90)
+    selector_frame.columnconfigure(1, weight=1)
+    tb.Label(selector_frame, text="Preset Library",
+             style="Section.TLabel").grid(
+        row=0, column=0, columnspan=2, padx=2, pady=(0, 6), sticky="w")
 
-    create_preset_frame = tb.Labelframe(presets_frame, text="Preset Manager", bootstyle="dark")
-    create_preset_frame.grid(row=1, column=0, columnspan=2, padx=4, pady=4, sticky="nsew")
-    create_preset_frame.columnconfigure(0, weight=1)
+    tb.Label(selector_frame, text="Category:").grid(
+        row=1, column=0, padx=(2, 6), pady=3, sticky="e")
+    preset_filter_combo = tb.Combobox(
+        selector_frame, textvariable=preset_filter_var,
+        values=["Binaural", "Monaural", "Isochronic"],
+        state="readonly", width=14)
+    preset_filter_combo.grid(row=1, column=1, padx=(0, 2), pady=3, sticky="ew")
+
+    tb.Label(selector_frame, text="Preset:").grid(
+        row=2, column=0, padx=(2, 6), pady=3, sticky="e")
+    preset_select_combo = tb.Combobox(
+        selector_frame, textvariable=preset_select_var,
+        values=[], state="readonly", width=36)
+    preset_select_combo.grid(row=2, column=1, padx=(0, 2), pady=3, sticky="ew")
+
+    preset_info_label = tb.Label(
+        selector_frame, textvariable=preset_info_var,
+        font=("Segoe UI", 9), foreground="#9CA3AF",
+        wraplength=360, justify="left")
+    preset_info_label.grid(row=3, column=0, columnspan=2, padx=2, pady=(4, 6), sticky="w")
+
+    action_row = tb.Frame(selector_frame)
+    action_row.grid(row=4, column=0, columnspan=2, padx=2, pady=(8, 4), sticky="ew")
+    action_row.columnconfigure(0, weight=1)
+    action_row.columnconfigure(1, weight=1)
+    load_preset_button = tb.Button(
+        action_row, text="Load Preset", command=load_selected_preset,
+        bootstyle="secondary")
+    load_preset_button.grid(row=0, column=0, padx=(0, 4), sticky="ew")
+    delete_selected_button = tb.Button(
+        action_row, text="Delete Selected", command=delete_selected_preset,
+        bootstyle="danger-outline")
+    delete_selected_button.grid(row=0, column=1, padx=(4, 0), sticky="ew")
+
+    create_preset_frame = tb.Frame(
+        presets_frame, padding=(8, 8, 8, 8))
+    create_preset_frame.grid(row=1, column=0, columnspan=2, padx=4, pady=(8, 4), sticky="new")
+    create_preset_frame.columnconfigure(0, minsize=90, weight=0)
     create_preset_frame.columnconfigure(1, weight=1)
+    tb.Label(create_preset_frame, text="Preset Manager",
+             style="Section.TLabel").grid(
+        row=0, column=0, columnspan=2, padx=2, pady=(0, 6), sticky="w")
 
-    tb.Label(create_preset_frame, text="Name:").grid(row=0, column=0, padx=6, pady=4, sticky="e")
-    preset_name_entry = tb.Entry(create_preset_frame, width=24)
-    preset_name_entry.grid(row=0, column=1, padx=6, pady=4, sticky="w")
+    tb.Label(create_preset_frame, text="Name:").grid(
+        row=1, column=0, padx=(2, 6), pady=4, sticky="e")
+    preset_name_var = tk.StringVar()
+    preset_name_entry = tb.Entry(
+        create_preset_frame, textvariable=preset_name_var, width=28)
+    preset_name_entry.grid(row=1, column=1, padx=(0, 2), pady=4, sticky="ew")
 
-    tb.Label(create_preset_frame, text="Type:").grid(row=1, column=0, padx=6, pady=4, sticky="e")
+    tb.Label(create_preset_frame, text="Type:").grid(
+        row=2, column=0, padx=(2, 6), pady=4, sticky="e")
     preset_category_var = tk.StringVar(value="Binaural Beat / Monaural Beat")
     preset_category_combo = tb.Combobox(
-        create_preset_frame,
-        textvariable=preset_category_var,
+        create_preset_frame, textvariable=preset_category_var,
         values=["Binaural Beat / Monaural Beat", "Isochronic Tone"],
-        state="readonly",
-        width=22
-    )
-    preset_category_combo.grid(row=1, column=1, padx=6, pady=4, sticky="w")
+        state="readonly", width=28)
+    preset_category_combo.grid(row=2, column=1, padx=(0, 2), pady=4, sticky="ew")
 
-    save_preset_button = tb.Button(create_preset_frame, text="Save Preset", command=save_current_as_preset,
-                                   bootstyle="info-outline")
-    save_preset_button.grid(row=2, column=0, padx=6, pady=6, sticky="ew")
+    save_preset_button = tb.Button(
+        create_preset_frame, text="Save Current as Preset",
+        command=save_current_as_preset, bootstyle="secondary")
+    save_preset_button.grid(row=3, column=0, columnspan=2, padx=2, pady=(4, 0), sticky="ew")
+    preset_name_hint = tb.Label(
+        create_preset_frame, text="Enter a name, then save.",
+        font=("Segoe UI", 9), foreground="#9CA3AF")
+    preset_name_hint.grid(
+        row=4, column=0, columnspan=2, padx=2, pady=(4, 0), sticky="w")
 
-    delete_preset_button = tb.Button(create_preset_frame, text="Remove Preset", command=delete_preset,
-                                     bootstyle="secondary-outline")
-    delete_preset_button.grid(row=2, column=1, padx=6, pady=6, sticky="ew")
+    def _update_name_hint(*args):
+        name = preset_name_var.get().strip()
+        preset_name_hint.config(
+            text="" if name else "Enter a name, then save.")
 
+    preset_name_var.trace_add("write", _update_name_hint)
+
+    guide_frame = tb.Frame(
+        presets_frame, bootstyle="dark", padding=(8, 8, 8, 8))
+    guide_frame.grid(row=2, column=0, columnspan=2, padx=4, pady=(8, 4), sticky="nsew")
+    tb.Label(guide_frame, text="Brainwave Guide",
+             style="Section.TLabel").grid(
+        row=0, column=0, padx=2, pady=(0, 6), sticky="w")
+    guide_frame.columnconfigure(1, weight=1)
+    for i, (label, (low, high)) in enumerate(presets.BRAINWAVE_RANGES.items(), start=1):
+        tb.Label(guide_frame, text=label.split(" (")[0],
+                 font=("Segoe UI", 9, "bold"), foreground="#E5E7EB").grid(
+            row=i, column=0, padx=2, pady=2, sticky="w")
+        tb.Label(guide_frame, text=f"{low:g}–{high:g} Hz",
+                 font=("Segoe UI", 9), foreground="#9CA3AF").grid(
+            row=i, column=1, padx=(16, 4), pady=2, sticky="e")
+
+    def _sync_preset_category(*args):
+        beat = beat_type_var.get() if beat_type_var else "binaural"
+        target = {"binaural": "Binaural", "monaural": "Monaural",
+                  "isochronic": "Isochronic"}.get(beat, "Binaural")
+        if preset_filter_var is not None and preset_filter_var.get() != target:
+            preset_filter_var.set(target)
+
+    beat_type_var.trace_add("write", _sync_preset_category)
+    preset_filter_var.trace_add("write", refresh_preset_selector)
+    preset_select_var.trace_add("write", update_preset_info)
     build_preset_buttons()
 
     # Advanced Controls (under frequency frames)
-    advanced_controls_frame = tb.Labelframe(root, text="Modulation & Controls", bootstyle="secondary")
+    advanced_controls_frame = tb.Labelframe(root, text="Modulation & Controls", style="Card.TLabelframe")
     advanced_controls_frame.grid(row=2, column=0, columnspan=2, padx=8, pady=6, sticky="nsew")
     advanced_controls_frame.columnconfigure(0, weight=1)
     advanced_controls_frame.columnconfigure(1, weight=1)
+    advanced_controls_frame.rowconfigure(0, weight=1)
+    advanced_controls_frame.rowconfigure(1, weight=1)
     advanced_controls_frame.rowconfigure(2, weight=1)
 
     # --- Beat Type selector ---
-    beat_type_subsection = tb.Labelframe(advanced_controls_frame, text="Beat Type", bootstyle="dark")
-    beat_type_subsection.grid(row=0, column=0, columnspan=2, padx=6, pady=3, sticky="ew")
+    beat_type_subsection = tb.Frame(
+        advanced_controls_frame, padding=(6, 6, 6, 4))
+    beat_type_subsection.grid(row=0, column=0, columnspan=2, padx=6, pady=(8, 3), sticky="nsew")
     beat_type_subsection.columnconfigure(0, weight=1)
     beat_type_subsection.columnconfigure(1, weight=1)
+    beat_type_subsection.columnconfigure(2, weight=1)
+    tb.Label(beat_type_subsection, text="Beat Type",
+             style="Section.TLabel").grid(
+        row=0, column=0, columnspan=3, padx=2, pady=(0, 4), sticky="w")
 
-    tb.Radiobutton(beat_type_subsection, text="Binaural Beat / Monaural Beat", variable=beat_type_var, value="binaural",
-                   bootstyle="primary").grid(row=0, column=0, padx=8, pady=4)
+    tb.Radiobutton(beat_type_subsection, text="Binaural Beat", variable=beat_type_var, value="binaural",
+                   bootstyle="primary-toolbutton").grid(row=1, column=0, padx=4, pady=4, sticky="ew")
+    tb.Radiobutton(beat_type_subsection, text="Monaural Beat", variable=beat_type_var, value="monaural",
+                   bootstyle="primary-toolbutton").grid(row=1, column=1, padx=4, pady=4, sticky="ew")
     tb.Radiobutton(beat_type_subsection, text="Isochronic Tone", variable=beat_type_var, value="isochronic",
-                   bootstyle="primary").grid(row=0, column=1, padx=8, pady=4)
+                   bootstyle="primary-toolbutton").grid(row=1, column=2, padx=4, pady=4, sticky="ew")
+    tb.Label(beat_type_subsection,
+             text="Binaural: headphones · Monaural: speakers · Isochronic: pulses",
+             font=("Segoe UI", 9), foreground="#9CA3AF", wraplength=440).grid(
+        row=2, column=0, columnspan=3, padx=8, pady=(0, 4), sticky="w")
 
     # --- Background Noise subsection ---
-    noise_subsection_frame = tb.Labelframe(advanced_controls_frame, text="Background Noise", bootstyle="dark")
-    noise_subsection_frame.grid(row=1, column=0, columnspan=2, padx=6, pady=3, sticky="ew")
-    noise_subsection_frame.columnconfigure(0, weight=1)
+    noise_subsection_frame = tb.Frame(
+        advanced_controls_frame, padding=(10, 6, 10, 4))
+    noise_subsection_frame.grid(row=1, column=0, columnspan=2, padx=6, pady=(8, 3), sticky="nsew")
+    noise_subsection_frame.columnconfigure(0, weight=0)
     noise_subsection_frame.columnconfigure(1, weight=1)
-    noise_subsection_frame.columnconfigure(2, weight=1)
+    noise_subsection_frame.columnconfigure(2, weight=0)
     noise_subsection_frame.columnconfigure(3, weight=1)
+    tk.Frame(noise_subsection_frame, bg="#4B5563", height=1).grid(
+        row=0, column=0, columnspan=4, padx=2, pady=(0, 6), sticky="ew")
+    tb.Label(noise_subsection_frame, text="Background Noise",
+             style="Section.TLabel").grid(
+        row=1, column=0, columnspan=4, padx=2, pady=(0, 4), sticky="w")
 
-    tb.Label(noise_subsection_frame, text="Noise Type:").grid(row=0, column=0, padx=6, pady=4, sticky="e")
+    tb.Label(noise_subsection_frame, text="Noise Type:").grid(row=2, column=0, padx=6, pady=4, sticky="e")
     noise_type_var = tk.StringVar(value="None")
     noise_type_combo = tb.Combobox(
         noise_subsection_frame,
@@ -2551,47 +3041,83 @@ def main():
         state="readonly",
         width=12
     )
-    noise_type_combo.grid(row=0, column=1, padx=6, pady=4, sticky="w")
+    noise_type_combo.grid(row=2, column=1, padx=6, pady=4, sticky="ew")
 
-    tb.Label(noise_subsection_frame, text="Volume (%):").grid(row=0, column=2, padx=6, pady=4, sticky="e")
+    tb.Label(noise_subsection_frame, text="Volume (%):").grid(row=2, column=2, padx=6, pady=4, sticky="e")
     noise_volume_entry = tb.Entry(noise_subsection_frame, width=10)
-    noise_volume_entry.grid(row=0, column=3, padx=6, pady=4, sticky="w")
+    noise_volume_entry.grid(row=2, column=3, padx=6, pady=4, sticky="ew")
     noise_volume_entry.insert(0, "10")
 
+    def update_noise_controls(*args):
+        if noise_volume_entry is not None:
+            noise_volume_entry.config(
+                state="normal" if noise_type_var.get() != "None" else "disabled")
+
+    noise_type_var.trace_add("write", update_noise_controls)
+    update_noise_controls()
+
     # --- Ramp Settings subsection ---
-    ramp_subsection_frame = tb.Labelframe(advanced_controls_frame, text="Frequency Ramp", bootstyle="dark")
-    ramp_subsection_frame.grid(row=2, column=0, columnspan=2, padx=6, pady=3, sticky="nsew")
-    ramp_subsection_frame.columnconfigure(0, weight=1)
+    ramp_subsection_frame = tb.Frame(
+        advanced_controls_frame, padding=(10, 6, 10, 4))
+    ramp_subsection_frame.grid(row=2, column=0, columnspan=2, padx=6, pady=(8, 3), sticky="nsew")
+    ramp_subsection_frame.columnconfigure(0, weight=0)
     ramp_subsection_frame.columnconfigure(1, weight=1)
-    ramp_subsection_frame.columnconfigure(2, weight=1)
+    ramp_subsection_frame.columnconfigure(2, weight=0)
     ramp_subsection_frame.columnconfigure(3, weight=1)
+    tk.Frame(ramp_subsection_frame, bg="#4B5563", height=1).grid(
+        row=0, column=0, columnspan=4, padx=2, pady=(0, 6), sticky="ew")
+    tb.Label(ramp_subsection_frame, text="Frequency Ramp",
+             style="Section.TLabel").grid(
+        row=1, column=0, columnspan=2, padx=2, pady=(0, 4), sticky="w")
 
     ramp_enabled_var = tk.BooleanVar(value=False)
     switch_container = tb.Frame(ramp_subsection_frame)
-    switch_container.grid(row=0, column=0, columnspan=4, pady=4)
+    switch_container.grid(row=1, column=2, columnspan=2, padx=2, pady=(0, 4), sticky="e")
     tb.Label(switch_container, text="Enable Ramp", font=("Segoe UI", 9, "bold")).pack(side='left', padx=6)
-    ramp_switch = tb.Checkbutton(switch_container, variable=ramp_enabled_var, bootstyle="success-round-toggle")
+    ramp_switch = tb.Checkbutton(switch_container, variable=ramp_enabled_var, bootstyle="primary-round-toggle")
     ramp_switch.pack(side='left')
 
-    tb.Label(ramp_subsection_frame, text="Carrier (Hz):").grid(row=1, column=0, padx=6, pady=3, sticky="e")
+    carrier_label = tb.Label(ramp_subsection_frame, text="Carrier (Hz):")
+    carrier_label.grid(row=2, column=0, padx=6, pady=3, sticky="e")
     carrier_entry = tb.Entry(ramp_subsection_frame, width=10)
-    carrier_entry.grid(row=1, column=1, padx=6, pady=3, sticky="w")
+    carrier_entry.grid(row=2, column=1, padx=6, pady=3, sticky="ew")
     carrier_entry.insert(0, "432")
 
-    tb.Label(ramp_subsection_frame, text="Start beat (Hz):").grid(row=1, column=2, padx=6, pady=3, sticky="e")
+    start_beat_label = tb.Label(ramp_subsection_frame, text="Start beat (Hz):")
+    start_beat_label.grid(row=2, column=2, padx=6, pady=3, sticky="e")
     start_beat_entry = tb.Entry(ramp_subsection_frame, width=10)
-    start_beat_entry.grid(row=1, column=3, padx=6, pady=3, sticky="w")
+    start_beat_entry.grid(row=2, column=3, padx=6, pady=3, sticky="ew")
     start_beat_entry.insert(0, "20")
 
-    tb.Label(ramp_subsection_frame, text="Duration (min):").grid(row=2, column=0, padx=6, pady=3, sticky="e")
+    end_beat_label = tb.Label(ramp_subsection_frame, text="End beat (Hz):")
+    end_beat_label.grid(row=3, column=0, padx=6, pady=3, sticky="e")
+    end_beat_entry = tb.Entry(ramp_subsection_frame, width=10)
+    end_beat_entry.grid(row=3, column=1, padx=6, pady=3, sticky="ew")
+    end_beat_entry.insert(0, "3")
+
+    ramp_minutes_label = tb.Label(ramp_subsection_frame, text="Duration (min):")
+    ramp_minutes_label.grid(row=3, column=2, padx=6, pady=3, sticky="e")
     ramp_minutes_entry = tb.Entry(ramp_subsection_frame, width=10)
-    ramp_minutes_entry.grid(row=2, column=1, padx=6, pady=3, sticky="w")
+    ramp_minutes_entry.grid(row=3, column=3, padx=6, pady=3, sticky="ew")
     ramp_minutes_entry.insert(0, "30")
 
-    tb.Label(ramp_subsection_frame, text="End beat (Hz):").grid(row=2, column=2, padx=6, pady=3, sticky="e")
-    end_beat_entry = tb.Entry(ramp_subsection_frame, width=10)
-    end_beat_entry.grid(row=2, column=3, padx=6, pady=3, sticky="w")
-    end_beat_entry.insert(0, "3")
+    tb.Label(ramp_subsection_frame,
+             text="Enabled: Ramp overrides manual frequencies.",
+             font=("Segoe UI", 9), foreground="#9CA3AF").grid(
+        row=4, column=0, columnspan=4, padx=2, pady=(2, 0), sticky="w")
+
+    def update_ramp_controls(*args):
+        enabled = ramp_enabled_var.get()
+        state = "normal" if enabled else "disabled"
+        for entry in (carrier_entry, start_beat_entry, end_beat_entry, ramp_minutes_entry):
+            if entry is not None:
+                entry.config(state=state)
+        for label in (carrier_label, start_beat_label, end_beat_label,
+                      ramp_minutes_label):
+            label.config(foreground="#E5E7EB" if enabled else "#9CA3AF")
+
+    ramp_enabled_var.trace_add("write", update_ramp_controls)
+    update_ramp_controls()
 
     # --- Bottom control bar ---
     bottom_frame = tb.Frame(root, bootstyle="dark", padding=(10, 8))
@@ -2606,23 +3132,23 @@ def main():
                                 bootstyle="primary", width=14)
     generate_button.pack(side="left", padx=(0, 6))
 
-    status_card = tb.Frame(bottom_frame, bootstyle="secondary", padding=(10, 5))
+    status_card = tb.Frame(bottom_frame, bootstyle="dark", padding=(10, 7))
     status_card.grid(row=0, column=1, sticky="ew", padx=6)
     status_label = tb.Label(
         status_card, textvariable=status_var,
         anchor="center", justify="center",
-        font=("Segoe UI", 10, "bold"), bootstyle="inverse-secondary"
+        font=("Segoe UI", 10), foreground="#E5E7EB"
     )
     status_label.pack(fill="both", expand=True)
 
     util_box = tb.Frame(bottom_frame)
     util_box.grid(row=0, column=2, sticky="e", padx=(12, 4))
     stop_button = tb.Button(util_box, text="Stop", width=10, command=stop_audio,
-                            bootstyle="danger-outline")
+                            bootstyle="secondary-outline", state="disabled")
     stop_button.pack(side="left", padx=(0, 6))
 
     visual_toggle_button = tb.Button(
-        util_box, text="Visual mode", command=toggle_visual_mode,
+        util_box, text="Visual Mode", command=toggle_visual_mode,
         bootstyle="secondary", width=12)
     visual_toggle_button.pack(side="left")
 
@@ -2633,12 +3159,20 @@ def main():
 
     visual_status_label = tb.Label(
         sub_frame, text="Visual: -", anchor="w", justify="left",
-        wraplength=520, font=("Segoe UI", 8), bootstyle="secondary")
+        wraplength=440, font=("Segoe UI", 9), foreground="#F3F4F6")
     visual_status_label.grid(row=0, column=0, sticky="w", padx=4)
+
+    def _fit_visual_wrap(event):
+        try:
+            event.widget.config(wraplength=max(240, event.width - 8))
+        except Exception:
+            logger.debug("Could not resize the visual status label", exc_info=True)
+
+    visual_status_label.bind("<Configure>", _fit_visual_wrap)
 
     visual_disclaimer_label = tb.Label(
         sub_frame, text="Not a medical device or treatment.",
-        anchor="e", font=("Segoe UI", 8), bootstyle="secondary")
+        anchor="e", font=("Segoe UI", 9, "italic"), foreground="#9CA3AF")
     visual_disclaimer_label.grid(row=0, column=1, sticky="e", padx=4)
 
     # The gate state is recomputed when rhythm, category or ramp changes
@@ -2649,6 +3183,17 @@ def main():
                          ramp_minutes_entry):
         visual_entry.bind("<KeyRelease>", lambda e: update_visual_button())
     update_visual_button()
+    left_frequency_entry.focus_set()
+
+    for _style in (
+            "TButton", "Toolbutton", "danger.Outline.TButton",
+            "secondary.Outline.TButton", "primary.TButton",
+            "primary.Outline.TButton", "danger.TButton", "secondary.TButton"):
+        root.style.map(
+            _style, foreground=[("disabled", "#B0B5BD")])
+    root.style.map(
+        "danger.Outline.TButton", bordercolor=[("disabled", "#4B5563")])
+    root.after_idle(left_frequency_entry.focus_set)
 
     update_live_status()
 

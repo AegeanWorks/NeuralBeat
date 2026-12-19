@@ -1,10 +1,10 @@
 <div align="center">
 
-# NeuralBeat 1.0.0
+# NeuralBeat 1.0.1
 
 <!-- aegean:media:start -->
 <p align="center"><img src="assets/social-preview.png" alt="NeuralBeat social preview" width="100%"></p>
-<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-AL--1.1-2f9e44" alt="License"></a> <a href="https://github.com/AegeanWorks/AIKit"><img src="https://img.shields.io/badge/AIKit-integrated-6f42c1" alt="AIKit Integrated"></a></p>
+<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a> <a href="https://github.com/AegeanWorks/AIKit"><img src="https://img.shields.io/badge/AIKit-integrated-6f42c1" alt="AIKit Integrated"></a></p>
 <!-- aegean:media:end -->
 
 
@@ -27,14 +27,25 @@
   ```bash
   python -m pytest tests
   ```
+  Install the dev dependencies first: `pip install -r requirements-dev.txt`.
 
 ### 🛠️ AIKit Commands (run from the AIKit folder)
 
 | Role | Command |
 |---|---|
-| Status, task and gates | `python aikit.py status NeuralBeat` |
-| Phase 4: every gate | `python aikit.py check NeuralBeat` |
-| Resume an interrupted task | `python aikit.py resume NeuralBeat` |
+| Status, task and gates | `aikit status neuralbeat` |
+| Phase 4: every gate | `aikit check neuralbeat` |
+| Resume an interrupted task | `aikit resume neuralbeat` |
+
+---
+
+## 🚀 What's New in 1.0.1
+
+- **Redesigned dark interface**: in-window menubar, preset library and manager, two-column brainwave guide, softened card chrome, and clearer section grouping.
+- **Clearer control states**: idle Stop and built-in preset Delete are disabled; Visual Mode unlocks only during playback; ramp fields dim when the ramp is off.
+- **Better feedback**: loading a preset no longer gets overwritten by the idle status loop, the oscilloscope clears when playback stops, and keyboard focus/menu access is improved.
+- **Apache 2.0**: NeuralBeat is now licensed under the Apache License, Version 2.0; commercial use is permitted under the same terms.
+- **Verified**: 198 tests pass and 5/5 AIKit gates pass.
 
 ---
 
@@ -166,7 +177,7 @@ Isochronic tones represent the most recent advancement in brainwave entrainment 
 ### 📈 Advanced Ramp Control
 - Gradually transition from one brainwave state to another
 - Set custom start and end beat frequencies
-- Configure duration from 1 minute to 60+ minutes
+- Configure duration from 0.5 to 120 minutes
 - Perfect for guided meditation sessions
 - Smooth, linear frequency interpolation
 
@@ -272,8 +283,8 @@ Debian/Ubuntu). You can still follow the manual steps below.
 - **Operating System**: Windows, macOS, or Linux
 - **Audio Output**: Built-in sound card or external audio interface
 - **System Audio Libraries**:
-  - **Linux**: `libportaudio2` (e.g., `sudo apt install libportaudio2`)
-  - **Windows/macOS**: Usually included with the `sounddevice` Python package
+  - **Linux**: `libportaudio2` and Tk support (`sudo apt install libportaudio2 python3-tk`)
+  - **Windows/macOS**: Usually included with the `sounddevice` Python package (reinstall Python with "tcl/tk and IDLE" if `tkinter` is missing)
 
 ---
 
@@ -281,7 +292,7 @@ Debian/Ubuntu). You can still follow the manual steps below.
 
 ### Step 1: Clone the Repository
 ```bash
-git clone https://github.com/Aegean-E/NeuralBeat.git
+git clone https://github.com/AegeanWorks/NeuralBeat.git
 cd NeuralBeat
 ```
 
@@ -320,7 +331,7 @@ python SourceCode.py
    ```
 
 2. **Select Your Beat Type**
-   - Click "Binaural Beat / Monaural Beat" or "Isochronic Tone" in the Beat Type section
+   - Click "Binaural Beat", "Monaural Beat", or "Isochronic Tone" in the Beat Type section
 
 3. **Configure Frequencies**
    
@@ -379,7 +390,7 @@ NeuralBeat includes a comprehensive verification system to ensure mathematical a
 
 ### Verification Methodology
 
-Every generated signal is validated against strict scientific criteria:
+The `--debug` report validates a generated signal against these criteria:
 
 1. **FFT Frequency Accuracy**
    - Fast Fourier Transform analysis with zero-padding for high resolution
@@ -387,9 +398,10 @@ Every generated signal is validated against strict scientific criteria:
    - For binaural: checks both left (Carrier - Beat/2) and right (Carrier + Beat/2)
 
 2. **Amplitude Safety**
-   - Clipping Check: Ensures no sample exceeds 1.0 amplitude
-   - RMS Stability: Verifies consistent energy throughout the signal
-   - Soft Limiting: Tanh-based soft clipper prevents harsh digital clipping
+   - Clipping Check: no sample exceeds 1.0 amplitude
+   - NaN Check: no NaN samples
+   - Silence Check: a near-silent generator output is reported as an error
+   - The tanh soft limiter and a look-ahead peak scaler keep the output bounded
 
 3. **DC Offset**
    - Ensures mean amplitude is approximately 0.0
@@ -401,14 +413,13 @@ Every generated signal is validated against strict scientific criteria:
    - Ensures true stereo generation, not dual-mono
 
 5. **Phase Continuity**
-   - Verifies smooth transitions without clicks or pops
-   - Uses cumulative phase summation rather than absolute time calculations
+   - Phase-continuous by construction (cumulative phase summation, not absolute time)
+   - The automated debug report does not run a discontinuity test
 
 6. **Export Integrity**
-   - Generates audio in memory
-   - Writes to WAV file
-   - Reads back and compares bit-by-bit
-   - Ensures file matches live playback exactly
+   - Exercises the real streaming WAV export path (RIFF header, streamed float32 blocks, tail fade)
+   - Reads the file back and compares samples to an in-memory reference within `1e-4` tolerance
+   - It verifies sample equivalence, not bit-identical bytes
 
 ### Running Verification Tests
 
@@ -555,7 +566,7 @@ NeuralBeat is built on a foundation of user trust and privacy:
 
 ## 📜 License
 
-Free for personal use under the Aegean License 1.1 (AL-1.1); see [LICENSE](LICENSE). Any commercial use needs the Aegean Commercial License 1.0 (ACL-1.0); see [COMMERCIAL.md](COMMERCIAL.md).
+Licensed under the [Apache License, Version 2.0](LICENSE). Commercial use is permitted under the same terms; see [COMMERCIAL.md](COMMERCIAL.md).
 
 ## 🤝 Connect
 
@@ -571,7 +582,7 @@ Thank you for using NeuralBeat. This project was created with the goal of making
 <!-- aegean:screenshots:start -->
 ## Screenshots
 
-<a href="https://github.com/AegeanWorks/NeuralBeat/commit/32c408a"><img src="assets/screenshots/2026-11-03-main.png" alt="NeuralBeat main window at 2026-11-03"></a>
+<a href="https://github.com/AegeanWorks/NeuralBeat/releases/tag/1.0.1"><img src="assets/screenshots/2026-12-19-main.png" alt="NeuralBeat 1.0.1 main window"></a>
 
-*commit `32c408a` · 2026-11-03 · window 1125x655 · full app via PrintWindow while occluded*
+*NeuralBeat 1.0.1 · 2026-12-19 · window 1016x769 · full app via PrintWindow*
 <!-- aegean:screenshots:end -->

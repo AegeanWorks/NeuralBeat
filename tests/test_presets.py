@@ -24,6 +24,11 @@ class TestPresets(unittest.TestCase):
             self.assertIsInstance(p["left_hz"], (int, float))
             self.assertIsInstance(p["right_hz"], (int, float))
     
+    def test_monaural_presets_carry_a_real_beat(self):
+        """Monaural presets must mix two different tones, not one tone."""
+        for p in presets.MONAURAL_PRESETS:
+            self.assertNotAlmostEqual(p["left_hz"], p["right_hz"], places=3)
+
     def test_binaural_presets_structure(self):
         """Test binaural presets have required fields."""
         for p in presets.BINAURAL_PRESETS:

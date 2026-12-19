@@ -5,6 +5,8 @@ from unittest.mock import patch, mock_open, MagicMock
 import os
 import sys
 import json
+import tempfile
+from pathlib import Path
 
 # Add project root to path
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -97,7 +99,7 @@ class TestConfig(unittest.TestCase):
 
     def test_add_user_preset_invalid_values(self):
         """Test adding a preset with invalid numeric values."""
-        with self.assertRaisesRegex(ValueError, "Invalid numeric value for frequencies."):
+        with self.assertRaisesRegex(ValueError, "Invalid numeric value or out-of-range frequency."):
             SourceCode.add_user_preset("Binaural", "Test", "not-a-float", 440.0)
 
     def test_add_user_preset_empty_label(self):
@@ -133,22 +135,19 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(len(self.mock_config["user_presets"]["Binaural"]), 1)
         self.mock_save_config.assert_not_called()
 
-    @patch('SourceCode.CONFIG_PATH')
-    def test_save_config(self, mock_path):
-        """Test the actual save_config function."""
+    def test_save_config(self):
+        """Test the actual save_config function writes atomically."""
         # We need to un-patch the save_config we patched in setUp
         self.save_config_patcher.stop()
 
-        mock_file = mock_open()
-        # Mock the path object behavior
-        mock_path.write_text = mock_file
-        mock_path.parent.mkdir = MagicMock()
-
         test_config_data = {"theme": "darkly", "value": 1}
-        SourceCode.save_config(test_config_data)
-
-        mock_path.parent.mkdir.assert_called_once_with(parents=True, exist_ok=True)
-        mock_file.assert_called_once_with(json.dumps(test_config_data, indent=2), encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            with patch.object(SourceCode, "CONFIG_PATH", cfg_path):
+                SourceCode.save_config(test_config_data)
+            self.assertEqual(json.loads(cfg_path.read_text(encoding="utf-8")),
+                             test_config_data)
+            self.assertFalse((Path(tmp) / "config.json.tmp").exists())
 
         # Restore patch for other tests
         self.save_config_patcher.start()

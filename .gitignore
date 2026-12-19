@@ -13,6 +13,9 @@ node_modules/
 
 # One-click starter environment
 .venv/
+
+# Local agent session state
+.commandcode/
 .aikit/cache/
 .aikit/reforge.json
 .aikit/reforge.testcache.json

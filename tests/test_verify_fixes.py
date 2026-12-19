@@ -197,6 +197,111 @@ class TestExportCancellation(unittest.TestCase):
         writer_cls.return_value.flush_and_sync.assert_called_once()
 
 
+class TestExportThreadIsolation(unittest.TestCase):
+    def test_worker_does_not_touch_tk(self):
+        cfg = sc.AudioConfig(
+            sample_rate=44100, left_volume=0.5, right_volume=0.5,
+            left_waveform="Sine", right_waveform="Sine",
+            noise_type="None", noise_volume=0.0, use_ramp=False,
+            left_frequency=432.0, right_frequency=440.0, carrier_hz=0.0,
+            start_beat_hz=0.0, end_beat_hz=0.0, ramp_duration_s=0.0,
+            beat_type="binaural",
+        )
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+        out_path = os.path.join(tmpdir, "out.wav")
+        root = MagicMock()
+        root.after.side_effect = AssertionError("worker called Tk")
+        with patch.object(sc, "root", root):
+            sc._run_export_thread(cfg, out_path, 0.05, MagicMock(),
+                                  MagicMock(), MagicMock(), None, None)
+        root.after.assert_not_called()
+        while True:
+            try:
+                sc.export_events.get_nowait()
+            except sc.queue.Empty:
+                break
+
+
+class TestConfigShapeRobustness(unittest.TestCase):
+    def test_malformed_user_presets_do_not_crash(self):
+        for bad in (None, [], "x", {"Binaural": None}, {"Binaural": "x"}):
+            with patch.object(sc, "config", {"user_presets": bad}):
+                presets = sc.get_user_presets()
+            self.assertEqual(presets, {"Monaural": [], "Binaural": [], "Isochronic": []})
+
+    def test_clean_preset_rejects_category_mismatch_and_nan(self):
+        self.assertIsNone(sc._clean_preset(
+            "Binaural", {"label": "x", "carrier_hz": 432, "pulse_hz": 4}))
+        self.assertIsNone(sc._clean_preset(
+            "Isochronic", {"label": "x", "left_hz": 432, "right_hz": 440}))
+        self.assertIsNone(sc._clean_preset(
+            "Binaural", {"label": "x", "left_hz": float("nan"), "right_hz": 440}))
+        self.assertIsNone(sc._clean_preset(
+            "Binaural", {"label": "  ", "left_hz": 432, "right_hz": 440}))
+
+    def test_import_drops_presets_in_the_wrong_category(self):
+        payload = {"user_presets": {
+            "Binaural": [{"label": "x", "carrier_hz": 432, "pulse_hz": 4}],
+            "Monaural": [], "Isochronic": [],
+        }}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as h:
+            json.dump(payload, h)
+            path = h.name
+        self.addCleanup(os.unlink, path)
+        with patch.object(sc, "config", {}), \
+             patch.object(sc.filedialog, "askopenfilename", return_value=path), \
+             patch.object(sc, "save_config"), \
+             patch.object(sc, "build_preset_buttons"), \
+             patch.object(sc, "root", MagicMock()), \
+             patch.object(sc.messagebox, "showinfo"):
+            sc.import_config_json()
+            self.assertEqual(sc.config["user_presets"]["Binaural"], [])
+
+    def test_add_user_preset_replaces_duplicate_label(self):
+        with patch.object(sc, "config", {}), patch.object(sc, "save_config"):
+            sc.add_user_preset("Binaural", "Same", 429.0, 435.0)
+            sc.add_user_preset("Binaural", "Same", 424.0, 440.0)
+            presets = sc.get_user_presets()["Binaural"]
+        self.assertEqual(len(presets), 1)
+        self.assertEqual(presets[0]["left_hz"], 424.0)
+
+
+class TestInvalidUtf8Quarantine(unittest.TestCase):
+    def test_invalid_utf8_config_is_quarantined(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_bytes(b"\xff\xfe\x00bad")
+            with patch.object(sc, "CONFIG_PATH", cfg_path):
+                self.assertEqual(sc.load_config(), {})
+            self.assertFalse(cfg_path.exists())
+            self.assertEqual(len(list(Path(tmp).glob("config.json.corrupt*"))), 1)
+
+
+class TestImportPreservesVisual(unittest.TestCase):
+    def test_import_keeps_visual_section(self):
+        payload = {
+            "theme": "flatly",
+            "user_presets": {"Monaural": [], "Binaural": [], "Isochronic": []},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as h:
+            json.dump(payload, h)
+            path = h.name
+        self.addCleanup(os.unlink, path)
+
+        visual = {"refresh_hz": 120.0, "photosensitive_consent": True}
+        with patch.object(sc, "config", {"visual": visual}), \
+             patch.object(sc.filedialog, "askopenfilename", return_value=path), \
+             patch.object(sc, "save_config"), \
+             patch.object(sc, "build_preset_buttons"), \
+             patch.object(sc, "root", MagicMock()), \
+             patch.object(sc.messagebox, "showinfo"):
+            sc.import_config_json()
+            self.assertEqual(sc.config.get("visual"), visual)
+
+
 class TestConfigQuarantine(unittest.TestCase):
     def test_corrupt_config_is_quarantined(self):
         from pathlib import Path as RealPath

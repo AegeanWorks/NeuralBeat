@@ -116,6 +116,13 @@ class TestPatterns(unittest.TestCase):
             self.assertEqual(sum(pattern), n // 2)  # duty 50% exacto en n par
             self.assertTrue(pattern[0])  # arranca en el pulso
 
+    def test_exacto_duty_no_excede_50_impares(self):
+        for n in (3, 5, 7):
+            pattern = visual._exact_pattern(n)
+            self.assertEqual(len(pattern), n)
+            self.assertLessEqual(sum(pattern) / n, 0.5)
+            self.assertTrue(pattern[0])
+
     def test_aproximado_duty_y_ventana(self):
         cap = visual.visual_capability(16.0, 59.8)
         pattern = cap.pattern
@@ -278,6 +285,12 @@ class TestRefreshStats(unittest.TestCase):
 
 class TestVisualConfig(unittest.TestCase):
 
+    def test_string_flags_do_not_grant_consent_or_harmonics(self):
+        merged = visual.merge_visual_config(
+            {"visual": {"photosensitive_consent": "no", "harmonics_enabled": "yes"}})
+        self.assertFalse(merged["photosensitive_consent"])
+        self.assertFalse(merged["harmonics_enabled"])
+
     def test_config_sin_claves_no_rompe(self):
         v = visual.merge_visual_config({})
         self.assertIsNone(v["refresh_hz"])
@@ -297,8 +310,9 @@ class TestVisualConfig(unittest.TestCase):
         })
         self.assertEqual(v["intensity"], "comoda")
         self.assertIsNone(v["refresh_hz"])
-        self.assertTrue(v["photosensitive_consent"])
-        self.assertTrue(v["harmonics_enabled"])
+        # A non-boolean value must not grant consent or enable harmonics.
+        self.assertFalse(v["photosensitive_consent"])
+        self.assertFalse(v["harmonics_enabled"])
 
     def test_roundtrip(self):
         raw = {"visual": {"refresh_hz": 59.8, "jitter_ms": 1.2,

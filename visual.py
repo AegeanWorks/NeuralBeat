@@ -121,8 +121,8 @@ def harmonic_amplitude_ratio(duty: float = 1.0 / 3.0, k: int = 2) -> float:
 
 
 def _exact_pattern(n: int) -> List[bool]:
-    """Pattern of n frames, ~50% duty, starting at the pulse onset."""
-    on = max(1, (n + 1) // 2)
+    """Pattern of n frames, closest to 50% duty without exceeding it."""
+    on = max(1, n // 2)
     return [True] * on + [False] * (n - on)
 
 
@@ -347,7 +347,8 @@ def compute_refresh_stats(timestamps: Sequence[float]) -> Tuple[float, float]:
     """Refresh statistics from presentation timestamps.
 
     Returns (refresh_hz, jitter_ms): median of 1/delta and p95 of the absolute
-    deviation of the deltas (in ms). The first delta and outliers are dropped.
+    deviation of the deltas (in ms). Non-positive deltas are ignored; no
+    outlier trimming is applied.
     """
     if len(timestamps) < 8:
         raise ValueError("at least 8 timestamps needed for statistics")
@@ -441,9 +442,11 @@ def merge_visual_config(cfg: dict) -> dict:
         "jitter_ms": jitter if (jitter is not None and jitter >= 0) else None,
         "calibrated_at": raw.get("calibrated_at") if isinstance(raw.get("calibrated_at"), str) else None,
         "confidence": raw.get("confidence") if isinstance(raw.get("confidence"), str) else None,
-        "photosensitive_consent": bool(consent),
+        # Only a real boolean consent enables the strobe: a hand-edited
+        # string such as "no" must never be read as True.
+        "photosensitive_consent": consent is True,
         "intensity": intensity if intensity in INTENSITY_PAIRS else DEFAULT_INTENSITY,
-        "harmonics_enabled": bool(harmonics),
+        "harmonics_enabled": harmonics is True,
     }
 
 

@@ -60,6 +60,25 @@
         "score": 93,
         "reviewed_at": "2026-11-03"
       }
+    },
+    {
+      "path": "assets/screenshots/2026-12-19-main.png",
+      "alt": "NeuralBeat 1.0.1 main window",
+      "caption": "NeuralBeat 1.0.1 UI after the dark-surface, preset-library, and control-state polish pass.",
+      "commit": "",
+      "taken_at": "2026-12-19",
+      "viewport": "1016x769",
+      "width": 1016,
+      "height": 769,
+      "status": "approved",
+      "review": {
+        "status": "approved",
+        "reviewer": "agent:ui-round3",
+        "method": "vision",
+        "notes": "Five vision reviews plus a targeted second round; final screenshot shows the dark menubar, neutral disabled controls, section rules, and consistent preset hierarchy.",
+        "score": 93,
+        "reviewed_at": "2026-12-19"
+      }
     }
   ],
   "model": "community/scriptsnsenses-sys/flux-2-dev-free"

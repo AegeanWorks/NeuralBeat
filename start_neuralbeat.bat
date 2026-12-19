@@ -15,8 +15,23 @@ echo.
 echo Why: no Python 3.10+ was found to create the environment for NeuralBeat.
 echo Fix: install Python 3.10 or newer from https://www.python.org/downloads/
 echo      (tick "Add python.exe to PATH" during setup), then double-click
-echo      this file again. On Debian/Ubuntu also run:
-echo      sudo apt install python3-venv
+echo      this file again.
+pause
+exit /b 1
+
+:oldpython
+echo.
+echo Why: NeuralBeat needs Python 3.10 or newer; this .venv is older.
+echo Fix: install Python 3.10+, delete the .venv folder, then double-click
+echo      this file again.
+pause
+exit /b 1
+
+:notk
+echo.
+echo Why: Python is installed but its Tk support (tkinter) is missing.
+echo Fix: reinstall Python and tick "tcl/tk and IDLE" in the installer,
+echo      delete the .venv folder, then double-click this file again.
 pause
 exit /b 1
 
@@ -31,6 +46,12 @@ if exist "%VENV_PY%" goto :deps
 goto :notfound
 
 :deps
+"%VENV_PY%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 1>nul 2>&1
+if errorlevel 1 goto :oldpython
+
+"%VENV_PY%" -c "import tkinter" 1>nul 2>&1
+if errorlevel 1 goto :notk
+
 "%VENV_PY%" -c "import numpy, scipy, sounddevice, ttkbootstrap, matplotlib" 1>nul 2>&1
 if not errorlevel 1 goto :run
 

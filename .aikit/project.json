@@ -3,22 +3,22 @@
   "gates": {},
   "has_ui": true,
   "license_topics": [
-    "source-available",
-    "aegean-license",
-    "commercial-license"
+    "open-source",
+    "apache-license",
+    "apache-2.0"
   ],
   "name": "neuralbeat",
   "schema": 1,
   "test_command": "python -m pytest tests",
   "topics": [
     "aikit",
-    "aegean-license",
+    "apache-2.0",
+    "apache-license",
     "aegeanworks",
     "aikit-integrated",
     "binaural-beats",
     "brainwave-entrainment",
     "cognitive-enhancement",
-    "commercial-license",
     "desktop-application",
     "focus",
     "isochronic-tones",
@@ -26,10 +26,10 @@
     "monaural-beats",
     "neuroscience",
     "offline-tool",
+    "open-source",
     "python-audio",
     "relaxation",
-    "signal-processing",
-    "source-available"
+    "signal-processing"
   ],
   "topics_choice": [
     "aegeanworks"

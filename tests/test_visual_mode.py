@@ -223,6 +223,20 @@ class TestVisualModeStart(unittest.TestCase):
         self.assertTrue(SourceCode.visual_mode_active)
 
 
+class TestVisualModeNeedsCalibration(unittest.TestCase):
+    def test_declining_calibration_does_not_start_the_strobe(self):
+        config = {"visual": {"photosensitive_consent": True, "refresh_hz": None,
+                             "intensity": "comoda", "harmonics_enabled": False}}
+        with patch.object(SourceCode, "config", config), \
+             patch.object(SourceCode.audio_engine, "is_playing", True), \
+             patch.object(SourceCode.messagebox, "askyesno", return_value=False), \
+             patch.object(SourceCode.messagebox, "showinfo") as info, \
+             patch.object(SourceCode, "start_visual_mode") as start:
+            SourceCode.toggle_visual_mode()
+        start.assert_not_called()
+        self.assertTrue(info.called)
+
+
 class TestWindowsProbeDispatch(unittest.TestCase):
     """El sondeo nominal del sistema despacha por plataforma (PRINCIPLE-003).
 
@@ -314,6 +328,7 @@ class TestZeroRateGuidance(unittest.TestCase):
         end_beat_entry.get.return_value = ""
         with patch.object(SourceCode, 'config', {}), \
                 patch.object(SourceCode, 'save_config'), \
+                patch.object(SourceCode.audio_engine, 'is_playing', True), \
                 patch.object(SourceCode, 'visual_toggle_button') as vtb, \
                 patch.object(SourceCode, 'visual_status_label') as vsl:
             SourceCode.update_visual_button()
@@ -322,7 +337,7 @@ class TestZeroRateGuidance(unittest.TestCase):
         self.assertIn('enter a beat frequency', label_text)
         self.assertNotIn('invalid', label_text.lower())
         for call in vtb.config.call_args_list:
-            self.assertNotIn('bootstyle', call.kwargs)
+            self.assertIn(call.kwargs.get('bootstyle'), (None, 'secondary'))
 
 
 if __name__ == '__main__':

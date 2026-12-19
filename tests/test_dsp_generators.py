@@ -66,6 +66,40 @@ class TestBinauralGenerator(unittest.TestCase):
         # Check that it's not all zeros
         self.assertTrue(np.any(block))
 
+    def test_monaural_mixes_both_tones_into_both_channels(self):
+        """Monaural mode sends the same two-tone mix to both channels."""
+        cfg = SourceCode.AudioConfig(
+            sample_rate=44100, left_volume=0.8, right_volume=0.8,
+            left_waveform="Sine", right_waveform="Sine",
+            noise_type="None", noise_volume=0.0, use_ramp=False,
+            left_frequency=432.0, right_frequency=440.0, carrier_hz=0.0,
+            start_beat_hz=0.0, end_beat_hz=0.0, ramp_duration_s=0.0,
+            beat_type="monaural",
+        )
+        block = SourceCode.BinauralGenerator(cfg).generate_block(44100)
+        self.assertTrue(np.allclose(block[:, 0], block[:, 1]))
+
+        freqs = np.fft.rfftfreq(len(block), 1.0 / cfg.sample_rate)
+        spectrum = np.abs(np.fft.rfft(block[:, 0]))
+        for tone in (432.0, 440.0):
+            idx = int(np.argmin(np.abs(freqs - tone)))
+            self.assertGreater(spectrum[idx], 100.0, f"missing {tone} Hz tone")
+
+    def test_soft_limiter_does_not_hard_clip(self):
+        """A hot mix is scaled before tanh, so the clip is only a safety net."""
+        cfg = SourceCode.AudioConfig(
+            sample_rate=44100, left_volume=1.0, right_volume=1.0,
+            left_waveform="Sine", right_waveform="Sine",
+            noise_type="White", noise_volume=1.0, use_ramp=False,
+            left_frequency=432.0, right_frequency=440.0, carrier_hz=0.0,
+            start_beat_hz=0.0, end_beat_hz=0.0, ramp_duration_s=0.0,
+            beat_type="binaural",
+        )
+        block = SourceCode.BinauralGenerator(cfg).generate_block(44100)
+        self.assertLessEqual(float(np.max(np.abs(block))), 1.0)
+        # Hard clipping would pin thousands of samples to exactly +/-1.0.
+        self.assertLessEqual(int(np.count_nonzero(np.abs(block) == 1.0)), 4)
+
     def test_fade_in(self):
         """Test that the signal fades in at the beginning."""
         gen = SourceCode.BinauralGenerator(self.cfg)
@@ -108,6 +142,9 @@ class TestBinauralGenerator(unittest.TestCase):
         np.random.seed(0)
         self.cfg.noise_type = "White"
         self.cfg.noise_volume = 0.5
+        # Stay below the look-ahead limiter so this measures mixing, not gain.
+        self.cfg.left_volume = 0.3
+        self.cfg.right_volume = 0.3
 
         gen_with_noise = SourceCode.BinauralGenerator(self.cfg)
         block_with_noise = gen_with_noise.generate_block(1024)
