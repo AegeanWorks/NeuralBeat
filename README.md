@@ -66,6 +66,7 @@ NeuralBeat/
 ├── COMMERCIAL.md
 ├── presets.py
 ├── requirements.txt
+├── requirements-dev.txt
 ├── run_tests.py
 ├── SourceCode.py
 ├── start_neuralbeat.bat       <- one-click starter (Windows)
